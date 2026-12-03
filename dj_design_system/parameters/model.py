@@ -1,5 +1,6 @@
 from typing import Any, Unpack
 
+from django.apps import apps
 from django.core.exceptions import ValidationError
 
 from dj_design_system.parameters.base import (
@@ -98,15 +99,10 @@ class ModelParam(BaseParam):
 
     def resolve_model(self) -> Any:
         """Return the model class, resolving a string reference lazily."""
-        if not hasattr(self, "_resolved_model"):
-            model = self.__class__.Meta.model  # type: ignore[attr-defined]
-            if isinstance(model, str):
-                from django.apps import apps
-
-                self._resolved_model = apps.get_model(model)
-            else:
-                self._resolved_model = model
-        return self._resolved_model
+        model = self.__class__.Meta.model  # type: ignore[attr-defined]
+        if isinstance(model, str):
+            return apps.get_model(model)
+        return model
 
     @property
     def type(self) -> type:  # type: ignore[override]

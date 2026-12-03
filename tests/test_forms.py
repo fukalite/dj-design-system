@@ -624,8 +624,29 @@ class TestWave1FormFieldProtocol:
         class CustomSchemeComponent(TagComponent):
             template_format_str = "<div></div>"
             endpoint = URLParam("Endpoint", schemes=("https", "sftp"), required=False)
+            preset_url = URLParam(
+                "Preset",
+                choices=["https://a.example", "https://b.example"],
+                required=True,
+            )
+            req_mode = EnumParam(_Mode, "Required mode", required=True)
+            req_role = TextChoicesParam(_Role, "Required role", required=True)
 
-        custom_url_form = build_component_form(CustomSchemeComponent)(
+        custom_form_cls = build_component_form(CustomSchemeComponent)
+        custom_fields = custom_form_cls.base_fields
+        assert isinstance(custom_fields["preset_url"], forms.ChoiceField)
+        assert list(custom_fields["req_mode"].choices) == [
+            ("light", "LIGHT"),
+            ("dark", "DARK"),
+        ]
+        assert list(custom_fields["req_role"].choices) == [
+            ("editor", "Content Editor"),
+            ("admin", "Site Admin"),
+        ]
+        assert custom_fields["req_mode"].prepare_value("dark") == "dark"
+        assert custom_fields["req_mode"].prepare_value(None) is None
+
+        custom_url_form = custom_form_cls(
             data={"endpoint": "sftp://files.example.com/archive"}
         )
         assert custom_url_form.is_valid(), custom_url_form.errors

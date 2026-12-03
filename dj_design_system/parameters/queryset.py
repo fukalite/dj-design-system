@@ -36,20 +36,17 @@ class QuerySetParam(BaseParam):
 
     def resolve_model(self) -> Any:
         """Return the model class, resolving a string reference lazily."""
-        if not hasattr(self, "_resolved_model"):
-            if isinstance(self._model_ref, str):
-                self._resolved_model = apps.get_model(self._model_ref)
-            else:
-                self._resolved_model = self._model_ref
-        return self._resolved_model
+        if isinstance(self._model_ref, str):
+            return apps.get_model(self._model_ref)
+        return self._model_ref
 
     @property
     def type_name(self) -> str:
         """Return ``QuerySet[ModelName]`` for docs, errors, and API payloads."""
-        if isinstance(self._model_ref, str) and not hasattr(self, "_resolved_model"):
+        if isinstance(self._model_ref, str):
             model_name = self._model_ref.rsplit(".", 1)[-1]
         else:
-            model_name = self.resolve_model().__name__
+            model_name = self._model_ref.__name__
         return f"QuerySet[{model_name}]"
 
     def _validate_type(self, value: Any) -> None:

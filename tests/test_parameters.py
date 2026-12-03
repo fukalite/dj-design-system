@@ -1960,6 +1960,14 @@ class _EmptyEnum(Enum):
     pass
 
 
+class _EmptyTextChoices(models.TextChoices):
+    pass
+
+
+class _EmptyIntegerChoices(models.IntegerChoices):
+    pass
+
+
 class _ArticleStatus(models.TextChoices):
     DRAFT = "draft", "Draft Article"
     PUBLISHED = "published", "Published Article"
@@ -2036,6 +2044,16 @@ class TestIterableParam:
         assert param.deserialize({_AddressData(city="York")}) == [
             _AddressData(city="York")
         ]
+
+        optional_param = IterableParam("Optional", required=False)
+        assert optional_param.serialize(None) == ""
+        assert optional_param.format_for_template("items", (1, 2)) == "(1, 2)"
+        assert (
+            optional_param.format_for_template("items", [_AddressData(city="York")])
+            == "items"
+        )
+        with pytest.raises(ValueError, match="expected JSON array for IterableParam"):
+            optional_param.deserialize(123)
 
 
 class TestMappingParam:
@@ -2143,6 +2161,7 @@ class TestQuerySetParam:
 
         req_param = QuerySetParam(User, "Users", required=True)
         assert list(req_param.deserialize("")) == []
+        assert list(req_param.deserialize([])) == []
         with pytest.raises(ValueError, match="expected QuerySet\\[User\\]"):
             req_param.deserialize(Group.objects.all())
         with pytest.raises(ValueError, match="invalid primary key value"):
@@ -2177,8 +2196,14 @@ class TestEnumAndDjangoChoicesParams:
         assert tone_param.deserialize("HIGH_CONTRAST") is _ToneEnum.HIGH_CONTRAST
         assert tone_param.format_for_template("tone", _ToneEnum.NEUTRAL) == "tone"
 
-        color_param = EnumParam(_ColorEnum, "Colour", required=False)
+        color_param = EnumParam(
+            _ColorEnum, "Colour", required=False, css_class="has-colour"
+        )
+        assert color_param.get_css_classes("colour", _ColorEnum.RED) == ["has-colour"]
+        assert color_param.get_css_classes("colour", None) == []
+        assert color_param.serialize(None) == ""
         assert color_param.serialize(_ColorEnum.RED) == "1"
+        assert color_param.deserialize(_ColorEnum.RED) is _ColorEnum.RED
         assert color_param.deserialize("1") is _ColorEnum.RED
         assert color_param.deserialize(2) is _ColorEnum.BLUE
         assert color_param.deserialize("BLUE") is _ColorEnum.BLUE
@@ -2187,10 +2212,14 @@ class TestEnumAndDjangoChoicesParams:
             color_param.deserialize(True)
         with pytest.raises(ValueError, match="expected valid _ColorEnum"):
             color_param.deserialize("GREEN")
+        with pytest.raises(ValueError, match="expected valid _ColorEnum"):
+            color_param.deserialize(object())
 
     def test_text_choices_param_coerces_primitives_preserving_label(self):
         with pytest.raises(TypeError, match="Expected a Django TextChoices subclass"):
             TextChoicesParam(_ToneEnum)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="at least one member"):
+            TextChoicesParam(_EmptyTextChoices)
         with pytest.raises(ValueError, match="Expected one of"):
             TextChoicesParam(_ArticleStatus, choices=["bogus"])
 
@@ -2222,11 +2251,22 @@ class TestEnumAndDjangoChoicesParams:
         nullable_param = TextChoicesParam(_NullableIconChoice, "Icon")
         assert nullable_param.clean("") is _NullableIconChoice.NONE
 
+        optional_param = TextChoicesParam(_ArticleStatus, "Status", required=False)
+        assert optional_param.serialize(None) == ""
+        assert optional_param.deserialize(_ArticleStatus.DRAFT) is _ArticleStatus.DRAFT
+        assert optional_param.deserialize("") is None
+        with pytest.raises(ValueError, match="expected valid _ArticleStatus"):
+            optional_param.deserialize("unknown")
+        with pytest.raises(ValueError, match="expected valid _ArticleStatus"):
+            optional_param.deserialize(123)
+
     def test_integer_choices_param_coerces_ints_rejects_bool_and_preserves_label(self):
         with pytest.raises(
             TypeError, match="Expected a Django IntegerChoices subclass"
         ):
             IntegerChoicesParam(_ColorEnum)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="at least one member"):
+            IntegerChoicesParam(_EmptyIntegerChoices)
         with pytest.raises(ValueError, match="Expected one of"):
             IntegerChoicesParam(_TaskPriority, choices=[99])
 
@@ -2256,6 +2296,15 @@ class TestEnumAndDjangoChoicesParams:
             param.deserialize(True)
         with pytest.raises(ValueError, match="expected valid _TaskPriority"):
             param.deserialize("99")
+        with pytest.raises(ValueError, match="expected valid _TaskPriority"):
+            param.deserialize(99)
+        with pytest.raises(ValueError, match="expected valid _TaskPriority"):
+            param.deserialize(1.5)
+
+        optional_param = IntegerChoicesParam(_TaskPriority, "Priority", required=False)
+        assert optional_param.serialize(None) == ""
+        assert optional_param.deserialize("") is None
+        assert optional_param.deserialize(_TaskPriority.LOW) is _TaskPriority.LOW
 
 
 class TestURLParam:
