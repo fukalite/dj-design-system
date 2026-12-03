@@ -1,13 +1,26 @@
-from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, Unpack
 
 from django.core.exceptions import ValidationError
 
 from dj_design_system.parameters.base import (
-    MISSING,
     BaseParam,
+    BaseParamAttrKwargs,
     generate_bool_css_class,
     generate_str_css_class,
+    should_omit_attr_value,
+)
+
+
+ALL_FIELDS_SENTINEL = "__all__"
+META_BOOL_CSS_CLASSES = "bool_css_classes"
+META_STR_CSS_CLASSES = "str_css_classes"
+META_BOOL_DATA_ATTRS = "bool_data_attrs"
+META_STR_DATA_ATTRS = "str_data_attrs"
+META_FIELD_CONFIG_ATTRS: tuple[str, ...] = (
+    META_BOOL_CSS_CLASSES,
+    META_STR_CSS_CLASSES,
+    META_BOOL_DATA_ATTRS,
+    META_STR_DATA_ATTRS,
 )
 
 
@@ -23,8 +36,9 @@ class ModelParam(BaseParam):
 
         Prefer explicit field lists over ``"__all__"``.  Using ``"__all__"``
         exposes every concrete model field in the template context, which may
-        include sensitive data. It also defers CSS class field validation to
-        runtime instead of catching mismatches at class definition time.
+        include sensitive data. It also defers CSS class and data-attribute
+        field validation to runtime instead of catching mismatches at class
+        definition time.
 
     Optional ``Meta`` attributes:
 
@@ -32,12 +46,20 @@ class ModelParam(BaseParam):
       tuples) whose truthy values contribute a CSS class.
     * ``str_css_classes`` – list of attribute names (or ``(attr, class_name)``
       tuples) whose string values contribute a CSS class.
+    * ``bool_data_attrs`` – list of attribute names (or ``(attr, attr_name)``
+      tuples) whose boolean values emit unprefixed ``data-<attr-name>``
+      attributes formatted according to ``attr_style``.
+    * ``str_data_attrs`` – list of attribute names (or ``(attr, attr_name)``
+      tuples) whose non-empty values emit unprefixed ``data-<attr-name>``
+      attributes.
 
-    All attributes referenced in ``bool_css_classes`` and ``str_css_classes``
-    must be present in ``Meta.fields``.
+    All attributes referenced in ``bool_css_classes``, ``str_css_classes``,
+    ``bool_data_attrs``, and ``str_data_attrs`` must be present in
+    ``Meta.fields``.
 
     CSS classes are namespaced with the parameter's name on the component to
-    avoid collisions, e.g. ``user-active``, ``user-name-andrew``.
+    avoid collisions, e.g. ``user-active``, ``user-name-andrew``. Data
+    attributes are emitted unprefixed, e.g. ``data-active``, ``data-role``.
     """
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
@@ -59,24 +81,20 @@ class ModelParam(BaseParam):
             raise ValueError(f"{cls.__name__}.Meta must define a 'model' attribute.")
         if getattr(own_meta, "fields", None) is None:
             raise ValueError(f"{cls.__name__}.Meta must define a 'fields' attribute.")
-        cls._validate_css_class_fields(own_meta)
+        cls._validate_meta_fields(own_meta)
 
     def __init__(
         self,
         description: str | None = None,
-        *,
-        required: bool | None = True,
-        default: Any = MISSING,
-        default_factory: Callable[[], Any] | None = None,
-        validators: Sequence[Callable[[Any], Any]] = (),
+        **kwargs: Unpack[BaseParamAttrKwargs],
     ) -> None:
-        super().__init__(
-            description=description,
-            required=required,
-            default=default,
-            default_factory=default_factory,
-            validators=validators,
-        )
+        unsupported = set(kwargs) - BaseParamAttrKwargs.__optional_keys__
+        if unsupported:
+            bad = sorted(unsupported)[0]
+            raise TypeError(
+                f"{type(self).__name__}() got an unexpected keyword argument '{bad}'"
+            )
+        super().__init__(description=description, **kwargs)
 
     def _resolve_model(self) -> Any:
         """Return the model class, resolving a string reference lazily."""
@@ -98,29 +116,29 @@ class ModelParam(BaseParam):
     def _get_fields(self) -> list[str]:
         """Return the list of attribute names to expose in the template context."""
         fields = self.__class__.Meta.fields  # type: ignore[attr-defined]
-        if fields == "__all__":
+        if fields == ALL_FIELDS_SENTINEL:
             model = self._resolve_model()
             return [f.name for f in model._meta.get_fields() if f.concrete]
         return list(fields)
 
     @staticmethod
-    def _normalise_css_entry(item: str | tuple[str, str]) -> tuple[str, str]:
-        """Normalise a CSS class config entry to an ``(attr, class_name)`` tuple."""
+    def _normalise_meta_entry(item: str | tuple[str, str]) -> tuple[str, str]:
+        """Normalise a Meta config entry to an ``(attr, target_name)`` tuple."""
         if isinstance(item, tuple):
             return item
         return (item, item)
 
     @classmethod
-    def _validate_css_class_fields(cls, meta: Any) -> None:
-        """Ensure all attributes referenced in CSS class configs are in Meta.fields."""
+    def _validate_meta_fields(cls, meta: Any) -> None:
+        """Ensure all attributes referenced in CSS class and data-attr configs are in Meta.fields."""
         fields = meta.fields
-        if fields == "__all__":
+        if fields == ALL_FIELDS_SENTINEL:
             return
 
         fields_set = set(fields)
-        for config_name in ("bool_css_classes", "str_css_classes"):
+        for config_name in META_FIELD_CONFIG_ATTRS:
             for item in getattr(meta, config_name, []):
-                attr, _ = cls._normalise_css_entry(item)
+                attr, _ = cls._normalise_meta_entry(item)
                 if attr not in fields_set:
                     raise ValueError(
                         f"{cls.__name__}.Meta.{config_name} references "
@@ -133,13 +151,6 @@ class ModelParam(BaseParam):
             raise TypeError(
                 f"Expected {model_class.__name__} instance but got {type(value)}."
             )
-
-    def validate(self, value: Any) -> None:
-        """Check that value is an instance of the configured model and passes validators."""
-        if value is None and not self.required:
-            return
-        self._validate_type(value)
-        self._run_validators(value)
 
     def serialize(self, value: Any) -> str:
         """Serialise a validated model instance to its primary key string."""
@@ -181,16 +192,37 @@ class ModelParam(BaseParam):
         if value is None:
             return classes
 
-        for item in getattr(self.__class__.Meta, "bool_css_classes", []):  # type: ignore[attr-defined]
-            attr, class_name = self._normalise_css_entry(item)
+        for item in getattr(self.__class__.Meta, META_BOOL_CSS_CLASSES, []):  # type: ignore[attr-defined]
+            attr, class_name = self._normalise_meta_entry(item)
             attr_value = getattr(value, attr, False)
             for cls_name in generate_bool_css_class(class_name, attr_value):
                 classes.append(f"{param_name}-{cls_name}")
 
-        for item in getattr(self.__class__.Meta, "str_css_classes", []):  # type: ignore[attr-defined]
-            attr, class_name = self._normalise_css_entry(item)
+        for item in getattr(self.__class__.Meta, META_STR_CSS_CLASSES, []):  # type: ignore[attr-defined]
+            attr, class_name = self._normalise_meta_entry(item)
             attr_value = getattr(value, attr, None)
             for raw_class in generate_str_css_class(attr_value):
                 classes.append(f"{param_name}-{class_name}-{raw_class}")
 
         return classes
+
+    def get_html_attributes(self, param_name: str, value: Any) -> dict[str, Any]:
+        """Generate HTML attributes from ModelParam kwargs and Meta data-attr configs."""
+        if value is None:
+            return {}
+
+        attrs: dict[str, Any] = super().get_html_attributes(param_name, value)
+        for item in getattr(self.__class__.Meta, META_BOOL_DATA_ATTRS, []):  # type: ignore[attr-defined]
+            field_name, attr_name = self._normalise_meta_entry(item)
+            attrs[f"data-{attr_name.replace('_', '-')}"] = bool(
+                getattr(value, field_name, False)
+            )
+
+        for item in getattr(self.__class__.Meta, META_STR_DATA_ATTRS, []):  # type: ignore[attr-defined]
+            field_name, attr_name = self._normalise_meta_entry(item)
+            raw = getattr(value, field_name, None)
+            if should_omit_attr_value(raw, allow_empty_attr=self.allow_empty_attr):
+                continue
+            attrs[f"data-{attr_name.replace('_', '-')}"] = raw
+
+        return attrs

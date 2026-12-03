@@ -1,12 +1,11 @@
 """Bounded numeric parameter descriptors that explicitly reject booleans."""
 
-from collections.abc import Callable, Sequence
 from decimal import Decimal, InvalidOperation
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Unpack
 
 from dj_design_system.parameters.base import (
-    MISSING,
     BaseParam,
+    BaseParamKwargs,
     format_type_name,
 )
 
@@ -27,17 +26,9 @@ class _NumericParam(BaseParam):
         self,
         description: str | None = None,
         *,
-        required: bool | None = True,
-        default: Any = MISSING,
-        default_factory: Callable[[], Any] | None = None,
-        choices: Sequence[Any] | None = None,
-        css_class: str | bool = False,
-        attr: str | bool = False,
-        data_attr: str | bool = False,
-        attr_style: str = "string",
-        validators: Sequence[Callable[[Any], Any]] = (),
         min_value: Any = None,
         max_value: Any = None,
+        **kwargs: Unpack[BaseParamKwargs],
     ) -> None:
         self.min_value = self._prepare_bound(bound_name="min_value", value=min_value)
         self.max_value = self._prepare_bound(bound_name="max_value", value=max_value)
@@ -49,18 +40,7 @@ class _NumericParam(BaseParam):
             raise ValueError(
                 f"min_value ({self.min_value}) must be <= max_value ({self.max_value})."
             )
-        super().__init__(
-            description,
-            required=required,
-            default=default,
-            default_factory=default_factory,
-            choices=choices,
-            css_class=css_class,
-            attr=attr,
-            data_attr=data_attr,
-            attr_style=attr_style,
-            validators=validators,
-        )
+        super().__init__(description=description, **kwargs)
 
     def _prepare_bound(self, *, bound_name: str, value: Any) -> Any:
         if value is None:
@@ -77,18 +57,11 @@ class _NumericParam(BaseParam):
             raise TypeError(f"Expected {self.type_name} but got bool.")
         super()._validate_type(value)
 
-    def _validate_bounds(self, value: Any) -> None:
+    def _validate_value(self, value: Any) -> None:
         if self.min_value is not None and value < self.min_value:
             raise ValueError(f"Expected value >= {self.min_value} but got {value}.")
         if self.max_value is not None and value > self.max_value:
             raise ValueError(f"Expected value <= {self.max_value} but got {value}.")
-
-    def validate(self, value: Any) -> None:
-        if value is None and not self.required:
-            return
-        self._validate_type(value)
-        self._validate_bounds(value)
-        super().validate(value)
 
 
 class IntParam(_NumericParam):

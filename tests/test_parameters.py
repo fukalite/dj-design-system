@@ -7,6 +7,7 @@ import pytest
 from django.core.files import File
 from django.core.files.images import ImageFile
 from django.core.validators import EmailValidator
+from django.utils.safestring import SafeString, mark_safe
 
 from dj_design_system import parameters as parameters_module
 from dj_design_system.components import TagComponent
@@ -25,6 +26,7 @@ from dj_design_system.parameters import (
     JSONParam,
     ListParam,
     ModelParam,
+    StrCSSClassParam,
     StrParam,
     UUIDParam,
 )
@@ -144,6 +146,34 @@ class TestModelParamMetaValidation:
                 bool_css_classes = ["anything"]
 
         assert issubclass(AllFieldsParam, ModelParam)
+
+    def test_bool_data_attr_not_in_fields_raises(self):
+        with pytest.raises(ValueError, match="bool_data_attrs references 'hidden'"):
+
+            class BadParam(ModelParam):
+                class Meta:
+                    model = FakeUser
+                    fields = ["first_name"]
+                    bool_data_attrs = ["hidden"]
+
+    def test_str_data_attr_not_in_fields_raises(self):
+        with pytest.raises(ValueError, match="str_data_attrs references 'secret'"):
+
+            class BadParam(ModelParam):
+                class Meta:
+                    model = FakeUser
+                    fields = ["first_name"]
+                    str_data_attrs = [("secret", "role")]
+
+    def test_data_attr_validation_skipped_for_all_fields(self):
+        class AllFieldsDataAttrParam(ModelParam):
+            class Meta:
+                model = FakeUser
+                fields = "__all__"
+                bool_data_attrs = ["anything"]
+                str_data_attrs = [("other", "label")]
+
+        assert issubclass(AllFieldsDataAttrParam, ModelParam)
 
 
 # ---------------------------------------------------------------------------
@@ -867,6 +897,308 @@ class TestParamHtmlAttributes:
         param = StrParam("Test", attr="aria-label", data_attr=True)
         attrs = param.get_html_attributes("my_param", "value")
         assert attrs == {"aria-label": "value", "data-my-param": "value"}
+
+    def test_blank_and_none_values_omitted_by_default(self):
+        param = StrParam("Test", required=False, attr="title", data_attr="label")
+        assert param.get_html_attributes("title", None) == {}
+        assert param.get_html_attributes("title", "") == {}
+        assert param.get_html_attributes("title", "   ") == {}
+
+    def test_allow_empty_attr_emits_empty_string_but_omits_none(self):
+        param = StrParam(
+            "Alt text",
+            required=False,
+            attr="alt",
+            allow_empty_attr=True,
+        )
+        assert param.get_html_attributes("alt", "") == {"alt": ""}
+        assert param.get_html_attributes("alt", None) == {}
+
+    def test_zero_and_false_are_not_treated_as_empty_attrs(self):
+        int_param = IntParam("Count", data_attr="count", allow_empty_attr=True)
+        bool_param = BoolParam("Open", data_attr="open")
+        assert int_param.allow_empty_attr is True
+        assert int_param.get_html_attributes("count", 0) == {"data-count": 0}
+        assert bool_param.get_html_attributes("open", False) == {"data-open": False}
+
+    def test_format_html_attributes_escapes_and_applies_attr_style(self):
+        str_param = StrParam("Title", attr="title", required=False)
+        assert str_param.format_html_attributes("title", 'A "quote"') == (
+            'title="A &quot;quote&quot;"'
+        )
+        assert str_param.format_html_attributes("title", "") == ""
+        assert str_param.format_html_attributes("title", None) == ""
+
+        bool_param = BoolParam("Disabled", attr="disabled", attr_style="boolean")
+        assert bool_param.format_html_attributes("disabled", True) == "disabled"
+        assert bool_param.format_html_attributes("disabled", False) == ""
+
+        bool_str_param = BoolParam("Open", data_attr="open", attr_style="string")
+        assert bool_str_param.format_html_attributes("open", False) == (
+            'data-open="false"'
+        )
+
+
+class _RichTextStub:
+    def __init__(self, source: str) -> None:
+        self.source = source
+
+
+class _RichTextStrParam(StrParam):
+    type = (str, _RichTextStub)
+
+
+class TestStrParamNormalisation:
+    def test_strip_trims_whitespace_on_assignment_default_and_choices(self):
+        param = StrParam("Label", default="  hello  ", choices=["  hello  ", "world "])
+        assert param.default == "hello"
+        assert param.choices == ["hello", "world"]
+
+        class GreetingComponent(TagComponent):
+            template_format_str = "<span>{label}</span>"
+            label = StrParam("Label")
+
+        comp = GreetingComponent(label="  Ada  ")
+        assert comp.label == "Ada"
+
+    def test_strip_false_preserves_leading_and_trailing_whitespace(self):
+        class CodeComponent(TagComponent):
+            template_format_str = "<pre>{code}</pre>"
+            code = StrParam("Code", strip=False)
+
+        comp = CodeComponent(code="  indented\n")
+        assert comp.code == "  indented\n"
+
+    def test_strip_preserves_safe_string_instances(self):
+        class MarkupComponent(TagComponent):
+            template_format_str = "<div>{body}</div>"
+            body = StrParam("Body")
+
+        trimmed = MarkupComponent(body=mark_safe("  <strong>Hi</strong>  "))
+        assert trimmed.body == "<strong>Hi</strong>"
+        assert isinstance(trimmed.body, SafeString)
+
+        untrimmed = MarkupComponent(body=mark_safe("<em>Ok</em>"))
+        assert untrimmed.body == "<em>Ok</em>"
+        assert isinstance(untrimmed.body, SafeString)
+
+    def test_required_rejects_empty_and_whitespace_strings_by_default(self):
+        class LabelComponent(TagComponent):
+            template_format_str = "<span>{label}</span>"
+            label = StrParam("Label", required=True)
+
+        with pytest.raises(ValueError, match="Value must not be blank"):
+            LabelComponent(label="")
+        with pytest.raises(ValueError, match="Value must not be blank"):
+            LabelComponent(label="   ")
+        with pytest.raises(ValueError, match="Value must not be blank"):
+            StrParam("Label", required=True, default="")
+        with pytest.raises(ValueError, match="Value must not be blank"):
+            StrParam("Label", required=True, choices=["", "a"])
+        with pytest.raises(TypeError, match="Expected str but got NoneType"):
+            LabelComponent(label=None)
+
+    def test_required_with_allow_blank_true_accepts_blank_values(self):
+        class OptionalBlankComponent(TagComponent):
+            template_format_str = "<span>{label}</span>"
+            label = StrParam("Label", required=True, allow_blank=True)
+            raw = StrParam(
+                "Raw",
+                required=True,
+                strip=False,
+                allow_blank=True,
+                default="   ",
+            )
+
+        comp = OptionalBlankComponent(label="   ")
+        assert comp.label == ""
+        assert comp.raw == "   "
+
+    def test_optional_defaults_allow_blank_true_and_empty_string_empty_value(self):
+        class NoteComponent(TagComponent):
+            template_format_str = "<span>{note}</span>"
+            note = StrParam("Note", required=False, default="")
+
+        comp = NoteComponent(note="   ")
+        assert comp.note == ""
+
+    def test_optional_empty_value_none_converts_blank_to_none(self):
+        param = StrParam("Title", required=False, empty_value=None, default="")
+        assert param.default is None
+
+        class TitleComponent(TagComponent):
+            template_format_str = "<span>{title}</span>"
+            title = StrParam("Title", required=False, empty_value=None)
+
+        assert TitleComponent(title="").title is None
+        assert TitleComponent(title="   ").title is None
+
+    def test_optional_strip_false_with_empty_value_none_preserves_spaces(self):
+        class RawComponent(TagComponent):
+            template_format_str = "<pre>{text}</pre>"
+            text = StrParam("Text", required=False, strip=False, empty_value=None)
+
+        assert RawComponent(text="").text is None
+        assert RawComponent(text="   ").text == "   "
+
+    def test_optional_allow_blank_false_allows_none_but_rejects_blank(self):
+        class StrictOptionalComponent(TagComponent):
+            template_format_str = "<span>{code}</span>"
+            code = StrParam("Code", required=False, allow_blank=False)
+
+        assert StrictOptionalComponent(code=None).code is None
+        with pytest.raises(ValueError, match="Value must not be blank"):
+            StrictOptionalComponent(code="")
+        with pytest.raises(ValueError, match="Value must not be blank"):
+            StrictOptionalComponent(code="   ")
+
+    def test_invalid_empty_value_type_raises_type_error(self):
+        with pytest.raises(TypeError, match="Expected str or None for empty_value"):
+            StrParam("Title", required=False, empty_value=123)  # type: ignore[arg-type]
+
+    def test_widened_type_subclass_accepts_non_str_without_strip_error(self):
+        class ArticleComponent(TagComponent):
+            template_format_str = "<div>{body}</div>"
+            body = _RichTextStrParam("Body")
+
+        rich = _RichTextStub("<p>Hello</p>")
+        comp = ArticleComponent(body=rich)
+        assert comp.body is rich
+        assert ArticleComponent(body="  plain  ").body == "plain"
+        with pytest.raises(ValueError, match="Value must not be blank"):
+            ArticleComponent(body="   ")
+
+    def test_str_css_class_param_remains_compatible(self):
+        with pytest.warns(DeprecationWarning, match="StrCSSClassParam is deprecated"):
+            param = StrCSSClassParam("Size", choices=[" sm ", "lg"])
+        assert param.choices == ["sm", "lg"]
+
+
+class _DataAttrUserParam(ModelParam):
+    class Meta:
+        model = FakeUser
+        fields = [
+            "first_name",
+            "is_active",
+            "is_superuser",
+            "role",
+            "login_count",
+        ]
+        bool_data_attrs = [("is_active", "active"), "is_superuser"]
+        str_data_attrs = [("first_name", "user_name"), "role", "login_count"]
+
+
+class TestModelParamHtmlAttributes:
+    def test_returns_empty_dict_when_value_is_none(self):
+        param = _DataAttrUserParam("User", required=False)
+        assert param.get_html_attributes("user", None) == {}
+
+    def test_forwards_base_attr_data_attr_and_attr_style_validation(self):
+        class _LabelledUser(FakeUser):
+            def __str__(self) -> str:
+                return f"{self.first_name}"
+
+        class _LabelledUserParam(ModelParam):
+            class Meta:
+                model = _LabelledUser
+                fields = ["first_name", "is_active"]
+                bool_data_attrs = [("is_active", "active")]
+
+        param = _LabelledUserParam(
+            "User",
+            attr="aria-label",
+            data_attr="owner",
+            attr_style="boolean",
+            allow_empty_attr=True,
+        )
+        user = _LabelledUser(first_name="Ada", is_active=True)
+        assert param.allow_empty_attr is True
+        assert param.get_html_attributes("person", user) == {
+            "aria-label": user,
+            "data-owner": user,
+            "data-active": True,
+        }
+
+        class OwnerCard(TagComponent):
+            template_format_str = "<div {attrs}></div>"
+            person = _LabelledUserParam(
+                "User",
+                attr="aria-label",
+                data_attr="owner",
+                attr_style="boolean",
+            )
+
+        ctx = OwnerCard(person=user).get_context()
+        assert ctx["person_attr"] == 'aria-label="Ada" data-owner="Ada" data-active'
+        with pytest.raises(ValueError, match="Invalid attr_style"):
+            _DataAttrUserParam("User", attr_style="invalid")
+        with pytest.raises(TypeError, match="unexpected keyword argument 'choices'"):
+            _DataAttrUserParam("User", choices=["a"])  # type: ignore[call-arg]
+        with pytest.raises(TypeError, match="unexpected keyword argument 'css_class'"):
+            _DataAttrUserParam("User", css_class=True)  # type: ignore[call-arg]
+
+    def test_emits_unprefixed_bool_and_str_data_attrs_skipping_none_and_blank(self):
+        param = _DataAttrUserParam("User")
+        fake = FakeUser(
+            first_name="Ada",
+            is_active=1,
+            is_superuser=0,
+            role="   ",
+            login_count=0,
+        )
+        attrs = param.get_html_attributes("person", fake)
+        assert attrs == {
+            "data-active": True,
+            "data-is-superuser": False,
+            "data-user-name": "Ada",
+            "data-login-count": 0,
+        }
+
+    def test_allow_empty_attr_emits_empty_string_str_data_attr_but_skips_none(self):
+        param = _DataAttrUserParam("User", allow_empty_attr=True)
+        fake = FakeUser(
+            first_name="",
+            is_active=True,
+            is_superuser=False,
+            role=None,
+            login_count=None,
+        )
+        attrs = param.get_html_attributes("person", fake)
+        assert attrs == {
+            "data-active": True,
+            "data-is-superuser": False,
+            "data-user-name": "",
+        }
+
+    def test_renders_model_data_attrs_in_component_for_string_and_boolean_styles(self):
+        class StringStyleCard(TagComponent):
+            template_format_str = "<div {attrs}></div>"
+            person = _DataAttrUserParam("Person", attr_style="string")
+
+        class BooleanStyleCard(TagComponent):
+            template_format_str = "<div {attrs}></div>"
+            person = _DataAttrUserParam("Person", attr_style="boolean")
+
+        fake = FakeUser(
+            first_name="Ada",
+            is_active=True,
+            is_superuser=False,
+            role="admin",
+            login_count=0,
+        )
+        str_ctx = StringStyleCard(person=fake).get_context()
+        assert 'data-active="true"' in str_ctx["person_attr"]
+        assert 'data-is-superuser="false"' in str_ctx["person_attr"]
+        assert 'data-user-name="Ada"' in str_ctx["person_attr"]
+        assert 'data-role="admin"' in str_ctx["person_attr"]
+        assert 'data-login-count="0"' in str_ctx["person_attr"]
+        assert "person-active" not in str_ctx["person_attr"]
+
+        bool_ctx = BooleanStyleCard(person=fake).get_context()
+        assert "data-active" in bool_ctx["person_attr"]
+        assert 'data-active="true"' not in bool_ctx["person_attr"]
+        assert "data-is-superuser" not in bool_ctx["person_attr"]
+        assert 'data-role="admin"' in bool_ctx["person_attr"]
 
 
 class _UpperStrParam(StrParam):

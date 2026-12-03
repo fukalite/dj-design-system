@@ -57,26 +57,31 @@ class CanvasWidget(components.TagComponent):
     iframe_srcdoc = parameters.StrParam(
         default="",
         required=False,
+        strip=False,
         description="Inline HTML document string for srcdoc preview embedding.",
     )
     iframe_srcdoc_light = parameters.StrParam(
         default="",
         required=False,
+        strip=False,
         description="Inline HTML document string for light mode srcdoc preview.",
     )
     iframe_srcdoc_dark = parameters.StrParam(
         default="",
         required=False,
+        strip=False,
         description="Inline HTML document string for dark mode srcdoc preview.",
     )
     source_code = parameters.StrParam(
         default="",
         required=False,
+        strip=False,
         description="Raw template source code snippet.",
     )
     rendered_html = parameters.StrParam(
         default="",
         required=False,
+        strip=False,
         description="Raw rendered HTML output snippet.",
     )
     mode = parameters.StrParam(
