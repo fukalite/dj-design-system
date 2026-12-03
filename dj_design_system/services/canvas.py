@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import datetime
 import logging
 import re
@@ -32,7 +31,11 @@ from dj_design_system.exceptions import (
     VariantNotFoundError,
 )
 from dj_design_system.gallery import GalleryConfig, Variant
-from dj_design_system.parameters.base import BaseParam, serialize_json_value
+from dj_design_system.parameters.base import (
+    BaseParam,
+    is_dataclass_instance,
+    serialize_json_value,
+)
 from dj_design_system.services import canvas_renderer as canvas_renderer_service
 from dj_design_system.services import media as media_service
 from dj_design_system.services.control_params import (
@@ -609,9 +612,7 @@ def serialize_param_value(*, value: object, param_spec: Any = None) -> str:
         return str(value.pk)
     if isinstance(value, (datetime.date, datetime.datetime)):
         return value.isoformat()
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return serialize_json_value(dataclasses.asdict(value))
-    if isinstance(value, (list, dict)):
+    if is_dataclass_instance(value) or isinstance(value, (list, dict)):
         return serialize_json_value(value)
     return str(value)
 
