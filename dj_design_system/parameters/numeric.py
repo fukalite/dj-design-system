@@ -15,8 +15,8 @@ EXPECTED_FLOAT_ERROR = "expected float."
 EXPECTED_DECIMAL_ERROR = "expected Decimal."
 
 
-class _NumericParam(BaseParam):
-    """Shared base for bounded numeric parameters that reject booleans."""
+class BaseNumericParam(BaseParam):
+    """Abstract base for bounded numeric parameters that reject booleans."""
 
     bound_types: ClassVar[tuple[type, ...]]
     min_value: Any
@@ -64,7 +64,7 @@ class _NumericParam(BaseParam):
             raise ValueError(f"Expected value <= {self.max_value} but got {value}.")
 
 
-class IntParam(_NumericParam):
+class IntParam(BaseNumericParam):
     """Parameter accepting strict Python integers with optional inclusive bounds."""
 
     type = int
@@ -83,7 +83,7 @@ class IntParam(_NumericParam):
             raise ValueError(EXPECTED_INT_ERROR) from exc
 
 
-class FloatParam(_NumericParam):
+class FloatParam(BaseNumericParam):
     """Parameter accepting strict Python floats with optional inclusive bounds."""
 
     type = float
@@ -102,7 +102,7 @@ class FloatParam(_NumericParam):
             raise ValueError(EXPECTED_FLOAT_ERROR) from exc
 
 
-class DecimalParam(_NumericParam):
+class DecimalParam(BaseNumericParam):
     """Parameter accepting Decimal values with optional inclusive bounds."""
 
     type = Decimal

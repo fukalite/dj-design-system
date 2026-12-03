@@ -47,9 +47,14 @@ def format_type_name(param_type: Any) -> str:
     return getattr(param_type, "__name__", str(param_type))
 
 
+def is_dataclass_instance(obj: Any) -> bool:
+    """Return True when obj is a dataclass instance rather than a dataclass class."""
+    return dataclasses.is_dataclass(obj) and not isinstance(obj, type)
+
+
 def _json_serialise_default(obj: Any) -> Any:
     """Fallback encoder converting dataclass instances via asdict and other objects via str."""
-    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+    if is_dataclass_instance(obj):
         return dataclasses.asdict(obj)
     return str(obj)
 
@@ -60,9 +65,12 @@ def serialize_json_value(value: Any) -> str:
 
 
 def parse_json_wire_value(*, value: str, param_type_name: str) -> Any:
-    """Parse a JSON wire string, raising ValueError on decode failure."""
+    """Parse a non-empty JSON wire string, raising ValueError on blank or invalid input."""
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError(f"expected valid JSON for {param_type_name}.")
     try:
-        return json.loads(value)
+        return json.loads(stripped)
     except json.JSONDecodeError as exc:
         raise ValueError(f"expected valid JSON for {param_type_name}.") from exc
 

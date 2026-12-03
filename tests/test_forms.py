@@ -12,13 +12,16 @@ from dj_design_system.forms import build_common_field_kwargs, build_component_fo
 from dj_design_system.parameters import (
     BoolCSSClassParam,
     BoolParam,
+    DataclassParam,
     DecimalParam,
     DictParam,
     FileParam,
     FloatParam,
     ImageParam,
     IntParam,
+    JSONObjectParam,
     ListParam,
+    SequenceParam,
     StrCSSClassParam,
     StrParam,
 )
@@ -456,3 +459,70 @@ class TestWave1FormFieldProtocol:
         field = form_cls.base_fields["icon"]
         assert isinstance(field, forms.ChoiceField)
         assert list(field.choices) == [("", "—"), ("copy", "copy")]
+
+    def test_dataclass_sequence_and_json_object_form_round_trip(self):
+        @dataclass(frozen=True)
+        class MenuItem:
+            label: str
+            url: str = "/"
+
+        class NavComponent(TagComponent):
+            template_format_str = "<div></div>"
+            lead = DataclassParam(MenuItem, "Lead item", required=False)
+            items = SequenceParam(
+                "Nav items",
+                item_type=MenuItem,
+                required=False,
+            )
+            metadata = JSONObjectParam("Metadata", required=False)
+
+        form_cls = build_component_form(NavComponent)
+        lead_field = form_cls.base_fields["lead"]
+        items_field = form_cls.base_fields["items"]
+        meta_field = form_cls.base_fields["metadata"]
+
+        lead_json = lead_field.prepare_value(MenuItem(label="Home", url="/home"))
+        items_json = items_field.prepare_value((MenuItem(label="Docs", url="/docs"),))
+        meta_json = meta_field.prepare_value({"theme": "dark"})
+
+        form = form_cls(
+            data={
+                "lead": lead_json,
+                "items": items_json,
+                "metadata": meta_json,
+            }
+        )
+        assert form.is_valid(), form.errors
+        assert form.cleaned_data["lead"] == MenuItem(label="Home", url="/home")
+        assert form.cleaned_data["items"] == [MenuItem(label="Docs", url="/docs")]
+        assert form.cleaned_data["metadata"] == {"theme": "dark"}
+
+        bad_form = form_cls(data={"lead": '{"unknown": 1}'})
+        assert not bad_form.is_valid()
+        assert "lead" in bad_form.errors
+
+    def test_structured_param_field_preserves_explicit_empty_containers_and_default_dataclasses(
+        self,
+    ):
+        @dataclass(frozen=True)
+        class DefaultsConfig:
+            theme: str = "light"
+
+        class EmptyStructuredComponent(TagComponent):
+            template_format_str = "<div></div>"
+            tags = ListParam("Tags", required=False, default=["a"])
+            meta = DictParam("Meta", required=False, default={"k": "v"})
+            cfg = DataclassParam(DefaultsConfig, "Config", required=False)
+
+        form_cls = build_component_form(EmptyStructuredComponent)
+        explicit_empty = form_cls(data={"tags": "[]", "meta": "{}", "cfg": "{}"})
+        assert explicit_empty.is_valid(), explicit_empty.errors
+        assert explicit_empty.cleaned_data["tags"] == []
+        assert explicit_empty.cleaned_data["meta"] == {}
+        assert explicit_empty.cleaned_data["cfg"] == DefaultsConfig(theme="light")
+
+        blank_form = form_cls(data={"tags": "", "meta": "   ", "cfg": ""})
+        assert blank_form.is_valid(), blank_form.errors
+        assert blank_form.cleaned_data["tags"] is None
+        assert blank_form.cleaned_data["meta"] is None
+        assert blank_form.cleaned_data["cfg"] is None

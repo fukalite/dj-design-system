@@ -22,7 +22,10 @@ from dj_design_system.parameters import (
     StrParam,
     UUIDParam,
 )
-from dj_design_system.parameters.base import serialize_json_value
+from dj_design_system.parameters.base import (
+    is_dataclass_instance,
+    serialize_json_value,
+)
 from dj_design_system.slots import SLOT_PARAM_PREFIX
 
 
@@ -63,7 +66,7 @@ def _numeric_field_kwargs(*, spec: Any, name: str) -> dict[str, Any]:
 class StructuredParamField(forms.CharField):
     """Field that serialises structured values to JSON and parses submissions back."""
 
-    empty_values = list(forms.Field.empty_values) + ["[]", "{}"]
+    empty_values = [None, ""]
 
     def __init__(self, *, param_spec: Any = None, **kwargs: Any) -> None:
         self.param_spec = param_spec
@@ -83,8 +86,12 @@ class StructuredParamField(forms.CharField):
             return value
         if value in self.empty_values:
             return None
+        if isinstance(value, str) and not value.strip():
+            return None
         parsed: Any
-        if isinstance(value, (list, dict, int, float, bool)):
+        if isinstance(value, (list, dict, tuple, int, float, bool)) or (
+            is_dataclass_instance(value)
+        ):
             parsed = value
         else:
             stripped = str(value).strip()

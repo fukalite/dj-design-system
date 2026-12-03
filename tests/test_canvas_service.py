@@ -3,8 +3,10 @@
 import datetime
 import logging
 import uuid
+from dataclasses import dataclass
 from decimal import Decimal
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 from django.http import QueryDict
@@ -12,16 +14,20 @@ from django.utils.safestring import SafeData, mark_safe
 
 from dj_design_system.components import TagComponent
 from dj_design_system.data import CanvasSpec, ComponentMedia
+from dj_design_system.gallery import GalleryConfig
 from dj_design_system.parameters import (
     BoolParam,
+    DataclassParam,
     DateParam,
     DateTimeParam,
     DecimalParam,
     DictParam,
     FloatParam,
     IntParam,
+    JSONObjectParam,
     JSONParam,
     ListParam,
+    SequenceParam,
     StrParam,
     UUIDParam,
 )
@@ -35,6 +41,7 @@ from dj_design_system.services.canvas import (
     resolve_canvas_iframe_color_scheme,
     resolve_from_get_params,
 )
+from dj_design_system.services.registry import component_registry
 from dj_design_system.types import ColorScheme, DarkModeConfig, Theme
 
 
@@ -618,3 +625,66 @@ class TestCanvasServiceColorScheme:
             color_scheme=ColorScheme.DARK,
         )
         assert bg == "canvas-bg-black"
+
+
+@dataclass(frozen=True)
+class _CanvasMenuItem:
+    label: str
+    tags: tuple[str, ...] = ()
+
+
+class TestWave3CanvasRoundTrip:
+    def test_dataclass_sequence_and_json_object_canvas_url_round_trip(
+        self, register_gallery_component
+    ):
+        class StructuredNavComponent(TagComponent):
+            template_format_str = (
+                "<nav data-lead='{lead_label}' data-count='{item_count}' "
+                "data-section='{meta_section}'></nav>"
+            )
+            lead = DataclassParam(_CanvasMenuItem, "Lead item")
+            items = SequenceParam("Items", item_type=_CanvasMenuItem)
+            meta = JSONObjectParam("Metadata")
+
+            def get_context(self):
+                context = super().get_context()
+                context["lead_label"] = self.lead.label
+                context["item_count"] = len(self.items)
+                context["meta_section"] = self.meta["section"]
+                return context
+
+        register_gallery_component(
+            StructuredNavComponent,
+            "structured_nav",
+            GalleryConfig(),
+            app_label="demo",
+            relative_path="structured_nav",
+        )
+        spec = CanvasSpec(
+            component_name="demo__structured_nav",
+            params={
+                "lead": _CanvasMenuItem(label="Home", tags=("top", "main")),
+                "items": (
+                    _CanvasMenuItem(label="Docs", tags=("ref",)),
+                    _CanvasMenuItem(label="API"),
+                ),
+                "meta": {"section": "header"},
+            },
+        )
+        url = build_canvas_url(spec, "/_canvas/", registry=component_registry)
+        query = QueryDict(urlsplit(url).query)
+        resolved = resolve_from_get_params(query, component_registry)
+
+        assert resolved.params["lead"] == _CanvasMenuItem(
+            label="Home", tags=("top", "main")
+        )
+        assert resolved.params["items"] == [
+            _CanvasMenuItem(label="Docs", tags=("ref",)),
+            _CanvasMenuItem(label="API"),
+        ]
+        assert resolved.params["meta"] == {"section": "header"}
+
+        rendered = render_component(resolved, component_registry, raise_errors=True)
+        assert "data-lead='Home'" in rendered
+        assert "data-count='2'" in rendered
+        assert "data-section='header'" in rendered
