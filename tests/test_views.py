@@ -5,19 +5,24 @@ import inspect
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
-from django.test import override_settings
+from django.test import RequestFactory, override_settings
 from django.urls import reverse
 
-from dj_design_system.components import BlockComponent
-from dj_design_system.data import ParamRowData
+from dj_design_system.components import BlockComponent, TagComponent
+from dj_design_system.data import CanvasSpec, ParamRowData
 from dj_design_system.forms import build_component_form
-from dj_design_system.parameters import JSONParam, StrParam
-from dj_design_system.services.gallery_context import build_param_rows
+from dj_design_system.parameters import JSONParam, QuerySetParam, StrParam
+from dj_design_system.services.gallery_context import (
+    build_param_rows,
+    get_form_and_sandbox_spec,
+)
 from dj_design_system.services.navigation import (
     build_breadcrumbs,
     find_node,
 )
+from dj_design_system.services.tag_signature import TagSignature
 from dj_design_system.views import (
     canvas as canvas_views,
 )
@@ -779,6 +784,41 @@ class TestGalleryComponentFormIntegration:
         assert form.is_bound
         assert form_kwargs.get("title") == "CustomTitle"
         assert form_kwargs.get("user") == fake_instance
+
+    @pytest.mark.django_db
+    def test_required_queryset_param_falls_back_when_unsubmitted_in_get(self):
+        User = get_user_model()
+        user = User.objects.create(username="sandbox_qs_fallback_user")
+
+        class UsersListComponent(TagComponent):
+            template_format_str = "<div></div>"
+            title = StrParam("Title")
+            users = QuerySetParam("auth.User", "Users", required=True)
+
+        fallback_qs = User.objects.filter(pk=user.pk)
+        maximal_spec = CanvasSpec(
+            component_name="users_list",
+            params={"title": "Team", "users": fallback_qs},
+        )
+        tag_sig = TagSignature(
+            minimal="",
+            maximal="",
+            minimal_html="",
+            maximal_html="",
+            minimal_spec=maximal_spec,
+            maximal_spec=maximal_spec,
+        )
+
+        request = RequestFactory().get("/?title=Engineering")
+        form, form_kwargs, _ = get_form_and_sandbox_spec(
+            request.GET,
+            UsersListComponent,
+            tag_sig,
+        )
+
+        assert form.is_bound
+        assert form_kwargs["title"] == "Engineering"
+        assert list(form_kwargs["users"]) == [user]
 
     def test_positional_values_kept_for_template_source(self):
         """Positional values go to the spec's positional_args but stay in form_kwargs for the template source."""

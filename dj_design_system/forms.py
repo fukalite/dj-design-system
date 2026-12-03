@@ -3,9 +3,13 @@
 import ast
 import functools
 import json
+from collections.abc import Mapping, Sequence
+from enum import Enum
 from typing import Any
 
 from django import forms
+from django.core.validators import URLValidator
+from django.db import models
 
 from dj_design_system.components import BaseComponent, BlockComponent
 from dj_design_system.data import BLOCK_CONTENT_PLACEHOLDER
@@ -14,12 +18,18 @@ from dj_design_system.parameters import (
     DateParam,
     DateTimeParam,
     DecimalParam,
+    EnumParam,
     FileParam,
     FloatParam,
     ImageParam,
+    IntegerChoicesParam,
     IntParam,
     ModelParam,
+    QuerySetParam,
     StrParam,
+    TextChoicesParam,
+    TimeParam,
+    URLParam,
     UUIDParam,
 )
 from dj_design_system.parameters.base import (
@@ -43,6 +53,16 @@ def _coerce_bool_choice(value: str) -> bool:
     return value == "True"
 
 
+def _recent_model_queryset(model: type[models.Model]) -> models.QuerySet[Any]:
+    """Return an unsliced queryset of the most recent rows capped at MODEL_CHOICE_MAX_ROWS."""
+    pk_list = list(
+        model.objects.order_by("-pk").values_list("pk", flat=True)[
+            :MODEL_CHOICE_MAX_ROWS
+        ]
+    )
+    return model.objects.filter(pk__in=pk_list).order_by("-pk")
+
+
 def build_common_field_kwargs(*, spec: Any, name: str) -> dict[str, Any]:
     """Build standard Django form field keyword arguments for a parameter spec."""
     return {
@@ -61,6 +81,28 @@ def _numeric_field_kwargs(*, spec: Any, name: str) -> dict[str, Any]:
     if spec.max_value is not None:
         kwargs["max_value"] = spec.max_value
     return kwargs
+
+
+class EnumChoiceField(forms.TypedChoiceField):
+    """TypedChoiceField that formats Enum initial values via ``.value``."""
+
+    def prepare_value(self, value: Any) -> Any:
+        if isinstance(value, Enum):
+            return str(value.value)
+        return super().prepare_value(value)
+
+
+class SchemeURLField(forms.URLField):
+    """URLField enforcing a URLParam's configured allowed schemes."""
+
+    default_validators: list[Any] = []
+
+    def __init__(self, *, schemes: Sequence[str], **kwargs: Any) -> None:
+        existing_validators = list(kwargs.pop("validators", ()))
+        super().__init__(
+            validators=[URLValidator(schemes=schemes), *existing_validators],
+            **kwargs,
+        )
 
 
 class StructuredParamField(forms.CharField):
@@ -89,7 +131,7 @@ class StructuredParamField(forms.CharField):
         if isinstance(value, str) and not value.strip():
             return None
         parsed: Any
-        if isinstance(value, (list, dict, tuple, int, float, bool)) or (
+        if isinstance(value, (list, dict, tuple, Mapping, int, float, bool)) or (
             is_dataclass_instance(value)
         ):
             parsed = value
@@ -151,6 +193,71 @@ def _build_str_field(spec: StrParam, name: str) -> forms.Field:
     )
 
 
+@build_field_for_param.register(URLParam)
+def _build_url_field(spec: URLParam, name: str) -> forms.Field:
+    common = build_common_field_kwargs(spec=spec, name=name)
+    if spec.choices:
+        return _build_choice_field(spec=spec, common=common)
+    if spec.allow_relative:
+        return forms.CharField(
+            strip=spec.strip,
+            empty_value=spec.empty_value,
+            **common,
+        )
+    return SchemeURLField(
+        schemes=spec.schemes,
+        empty_value=spec.empty_value,
+        **common,
+    )
+
+
+def _build_django_choices_field(
+    spec: TextChoicesParam | IntegerChoicesParam,
+    name: str,
+) -> forms.Field:
+    allowed = set(spec.choices) if spec.choices is not None else None
+    field_choices: list[tuple[str, str]] = [
+        (str(val), str(label))
+        for val, label in spec.choices_cls.choices
+        if allowed is None or val in allowed
+    ]
+    if not spec.required and not any(value == "" for value, _ in field_choices):
+        field_choices = [EMPTY_CHOICE_OPTION, *field_choices]
+    return EnumChoiceField(
+        choices=field_choices,
+        coerce=spec.deserialize,
+        empty_value=None,
+        **build_common_field_kwargs(spec=spec, name=name),
+    )
+
+
+@build_field_for_param.register(EnumParam)
+def _build_enum_field(spec: EnumParam, name: str) -> forms.Field:
+    members = spec.choices if spec.choices is not None else list(spec.enum_type)
+    field_choices: list[tuple[str, str]] = [
+        (str(member.value), str(getattr(member, "label", member.name)))
+        for member in members
+    ]
+    if not spec.required and not any(value == "" for value, _ in field_choices):
+        field_choices = [EMPTY_CHOICE_OPTION, *field_choices]
+    return EnumChoiceField(
+        choices=field_choices,
+        coerce=spec.deserialize,
+        empty_value=None,
+        **build_common_field_kwargs(spec=spec, name=name),
+    )
+
+
+@build_field_for_param.register(TextChoicesParam)
+def _build_text_choices_field(spec: TextChoicesParam, name: str) -> forms.Field:
+    return _build_django_choices_field(spec, name)
+
+
+@build_field_for_param.register(IntegerChoicesParam)
+def _build_integer_choices_field(spec: IntegerChoicesParam, name: str) -> forms.Field:
+    return _build_django_choices_field(spec, name)
+
+
 @build_field_for_param.register(BoolParam)
 def _build_bool_field(spec: BoolParam, name: str) -> forms.Field:
     return forms.TypedChoiceField(
@@ -163,15 +270,20 @@ def _build_bool_field(spec: BoolParam, name: str) -> forms.Field:
 
 @build_field_for_param.register(ModelParam)
 def _build_model_field(spec: ModelParam, name: str) -> forms.Field:
-    model = spec._resolve_model()
-    pk_list = list(
-        model.objects.order_by("-pk").values_list("pk", flat=True)[
-            :MODEL_CHOICE_MAX_ROWS
-        ]
-    )
-    queryset = model.objects.filter(pk__in=pk_list).order_by("-pk")
+    queryset = _recent_model_queryset(spec.resolve_model())
     initial = queryset.first() if (spec.required and queryset.exists()) else None
     return forms.ModelChoiceField(
+        queryset=queryset,
+        initial=initial,
+        **build_common_field_kwargs(spec=spec, name=name),
+    )
+
+
+@build_field_for_param.register(QuerySetParam)
+def _build_queryset_field(spec: QuerySetParam, name: str) -> forms.Field:
+    queryset = _recent_model_queryset(spec.resolve_model())
+    initial = list(queryset[:2]) if (spec.required and queryset.exists()) else None
+    return forms.ModelMultipleChoiceField(
         queryset=queryset,
         initial=initial,
         **build_common_field_kwargs(spec=spec, name=name),
@@ -205,6 +317,14 @@ def _build_date_field(spec: DateParam, name: str) -> forms.Field:
 def _build_datetime_field(spec: DateTimeParam, name: str) -> forms.Field:
     return forms.DateTimeField(
         widget=forms.DateTimeInput(attrs={"type": "datetime-local"}),
+        **build_common_field_kwargs(spec=spec, name=name),
+    )
+
+
+@build_field_for_param.register(TimeParam)
+def _build_time_field(spec: TimeParam, name: str) -> forms.Field:
+    return forms.TimeField(
+        widget=forms.TimeInput(attrs={"type": "time"}),
         **build_common_field_kwargs(spec=spec, name=name),
     )
 

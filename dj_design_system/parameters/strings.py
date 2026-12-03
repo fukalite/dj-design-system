@@ -1,9 +1,12 @@
-"""String parameter descriptors."""
+"""String and URL parameter descriptors."""
 
 import warnings
 from collections.abc import Sequence
 from typing import Any, Unpack
+from urllib.parse import urlsplit
 
+from django.core.exceptions import ValidationError
+from django.core.validators import URLValidator
 from django.utils.safestring import SafeString
 
 from dj_design_system.parameters.base import (
@@ -12,6 +15,11 @@ from dj_design_system.parameters.base import (
     BaseParamKwargs,
     generate_str_css_class,
 )
+
+
+DEFAULT_URL_SCHEMES: tuple[str, ...] = ("http", "https")
+RELATIVE_URL_PREFIXES: tuple[str, ...] = ("/", "./", "../", "?", "#")
+DISALLOWED_RELATIVE_PREFIXES: tuple[str, ...] = ("//", "/\\", "\\")
 
 
 class StrParam(BaseParam):
@@ -93,3 +101,77 @@ class StrCSSClassParam(StrParam):
             choices=choices,
             css_class=True,
         )
+
+
+def _normalise_url_schemes(*, schemes: Sequence[str]) -> tuple[str, ...]:
+    """Validate and normalise allowed URL scheme names."""
+    normalised: list[str] = []
+    for scheme in schemes:
+        if not isinstance(scheme, str):
+            raise TypeError(f"URL schemes must be str but got {type(scheme).__name__}.")
+        cleaned = scheme.strip().lower()
+        if not cleaned:
+            raise ValueError("URL schemes must not contain blank values.")
+        normalised.append(cleaned)
+    if not normalised:
+        raise ValueError("URL schemes must not be empty.")
+    return tuple(normalised)
+
+
+class URLParam(StrParam):
+    """String parameter validating absolute URLs and optional relative paths."""
+
+    schemes: tuple[str, ...]
+    allow_relative: bool
+
+    def __init__(
+        self,
+        description: str | None = None,
+        *,
+        schemes: Sequence[str] = DEFAULT_URL_SCHEMES,
+        allow_relative: bool = False,
+        strip: bool = True,
+        empty_value: str | None = "",
+        allow_blank: bool | None = None,
+        **kwargs: Unpack[BaseParamKwargs],
+    ) -> None:
+        self.schemes = _normalise_url_schemes(schemes=schemes)
+        self.allow_relative = bool(allow_relative)
+        self._url_validator = URLValidator(schemes=self.schemes)
+        super().__init__(
+            description=description,
+            strip=strip,
+            empty_value=empty_value,
+            allow_blank=allow_blank,
+            **kwargs,
+        )
+
+    def _validate_absolute_url(self, value: str) -> None:
+        try:
+            self._url_validator(value)
+        except ValidationError as exc:
+            raise ValueError("; ".join(exc.messages)) from exc
+
+    def _validate_value(self, value: Any) -> None:
+        super()._validate_value(value)
+        if not isinstance(value, str) or not value.strip():
+            return
+
+        if not self.allow_relative:
+            self._validate_absolute_url(value)
+            return
+
+        if any(char.isspace() or ord(char) < 32 for char in value):
+            raise ValueError("Enter a valid URL.")
+        if value.startswith(DISALLOWED_RELATIVE_PREFIXES):
+            raise ValueError("Protocol-relative URLs are not allowed.")
+
+        parsed = urlsplit(value)
+        if parsed.scheme:
+            if parsed.scheme.lower() not in self.schemes:
+                raise ValueError(f"URL scheme '{parsed.scheme}' is not allowed.")
+            self._validate_absolute_url(value)
+            return
+
+        if parsed.netloc or not value.startswith(RELATIVE_URL_PREFIXES):
+            raise ValueError("Enter a valid URL or relative path.")

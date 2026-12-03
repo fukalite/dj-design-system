@@ -2,28 +2,43 @@
 
 from dataclasses import dataclass
 from decimal import Decimal
+from enum import Enum
 
 import pytest
 from django import forms
+from django.contrib.auth import get_user_model
 from django.core.validators import MinLengthValidator
+from django.db import models
 
 from dj_design_system.components import TagComponent
-from dj_design_system.forms import build_common_field_kwargs, build_component_form
+from dj_design_system.forms import (
+    StructuredParamField,
+    build_common_field_kwargs,
+    build_component_form,
+)
 from dj_design_system.parameters import (
     BoolCSSClassParam,
     BoolParam,
     DataclassParam,
     DecimalParam,
     DictParam,
+    EnumParam,
     FileParam,
     FloatParam,
     ImageParam,
+    IntegerChoicesParam,
     IntParam,
+    IterableParam,
     JSONObjectParam,
     ListParam,
+    MappingParam,
+    QuerySetParam,
     SequenceParam,
     StrCSSClassParam,
     StrParam,
+    TextChoicesParam,
+    TimeParam,
+    URLParam,
 )
 from example_project.demo_components.components.user_card import UserCardComponent
 
@@ -526,3 +541,112 @@ class TestWave1FormFieldProtocol:
         assert blank_form.cleaned_data["tags"] is None
         assert blank_form.cleaned_data["meta"] is None
         assert blank_form.cleaned_data["cfg"] is None
+
+    def test_wave4_form_field_builders_for_all_new_param_types(self):
+        class _Mode(Enum):
+            LIGHT = "light"
+            DARK = "dark"
+
+        class _Role(models.TextChoices):
+            EDITOR = "editor", "Content Editor"
+            ADMIN = "admin", "Site Admin"
+
+        class _Level(models.IntegerChoices):
+            LOW = 1, "Low Level"
+            HIGH = 2, "High Level"
+
+        User = get_user_model()
+        User.objects.create(username="wave4_qs_form_user")
+
+        class Wave4Component(TagComponent):
+            template_format_str = "<div></div>"
+            items = IterableParam("Items", required=False)
+            meta = MappingParam("Meta", required=False)
+            starts_at = TimeParam("Start", required=False)
+            users = QuerySetParam("auth.User", "Users", required=True)
+            optional_users = QuerySetParam("auth.User", "Opt users", required=False)
+            mode = EnumParam(_Mode, "Mode", required=False)
+            role = TextChoicesParam(_Role, "Role", required=False)
+            level = IntegerChoicesParam(_Level, "Level", required=False)
+            abs_url = URLParam("Absolute", required=False)
+            rel_url = URLParam("Relative", allow_relative=True, required=False)
+
+        form_cls = build_component_form(Wave4Component)
+        fields = form_cls.base_fields
+
+        assert isinstance(fields["items"], StructuredParamField)
+        assert isinstance(fields["meta"], StructuredParamField)
+        assert isinstance(fields["starts_at"], forms.TimeField)
+        assert fields["starts_at"].widget.input_type == "time"
+
+        assert isinstance(fields["users"], forms.ModelMultipleChoiceField)
+        assert fields["users"].queryset.query.high_mark is None
+        assert fields["users"].initial is not None
+        assert fields["optional_users"].initial is None
+
+        assert isinstance(fields["mode"], forms.TypedChoiceField)
+        assert list(fields["mode"].choices) == [
+            ("", "—"),
+            ("light", "LIGHT"),
+            ("dark", "DARK"),
+        ]
+        assert fields["mode"].prepare_value(_Mode.DARK) == "dark"
+
+        assert isinstance(fields["role"], forms.TypedChoiceField)
+        assert list(fields["role"].choices) == [
+            ("", "—"),
+            ("editor", "Content Editor"),
+            ("admin", "Site Admin"),
+        ]
+
+        assert isinstance(fields["level"], forms.TypedChoiceField)
+        assert list(fields["level"].choices) == [
+            ("", "—"),
+            ("1", "Low Level"),
+            ("2", "High Level"),
+        ]
+        bound_choices = form_cls(data={"mode": "dark", "role": "editor", "level": "2"})
+        assert bound_choices.is_valid(), bound_choices.errors
+        assert bound_choices.cleaned_data["mode"] is _Mode.DARK
+        assert bound_choices.cleaned_data["role"] is _Role.EDITOR
+        assert bound_choices.cleaned_data["role"].label == "Content Editor"
+        assert bound_choices.cleaned_data["level"] is _Level.HIGH
+        assert bound_choices.cleaned_data["level"].label == "High Level"
+
+        assert isinstance(fields["abs_url"], forms.URLField)
+        assert isinstance(fields["rel_url"], forms.CharField)
+        assert not isinstance(fields["rel_url"], forms.URLField)
+
+        rejected_ftp = form_cls(data={"abs_url": "ftp://files.example.com"})
+        assert not rejected_ftp.is_valid()
+        assert "abs_url" in rejected_ftp.errors
+
+        class CustomSchemeComponent(TagComponent):
+            template_format_str = "<div></div>"
+            endpoint = URLParam("Endpoint", schemes=("https", "sftp"), required=False)
+            preset_url = URLParam(
+                "Preset",
+                choices=["https://a.example", "https://b.example"],
+                required=True,
+            )
+            req_mode = EnumParam(_Mode, "Required mode", required=True)
+            req_role = TextChoicesParam(_Role, "Required role", required=True)
+
+        custom_form_cls = build_component_form(CustomSchemeComponent)
+        custom_fields = custom_form_cls.base_fields
+        assert isinstance(custom_fields["preset_url"], forms.ChoiceField)
+        assert list(custom_fields["req_mode"].choices) == [
+            ("light", "LIGHT"),
+            ("dark", "DARK"),
+        ]
+        assert list(custom_fields["req_role"].choices) == [
+            ("editor", "Content Editor"),
+            ("admin", "Site Admin"),
+        ]
+        assert custom_fields["req_mode"].prepare_value("dark") == "dark"
+        assert custom_fields["req_mode"].prepare_value(None) is None
+
+        custom_url_form = custom_form_cls(
+            data={"endpoint": "sftp://files.example.com/archive"}
+        )
+        assert custom_url_form.is_valid(), custom_url_form.errors

@@ -21,6 +21,7 @@ from dj_design_system.exceptions import VariantNotFoundError
 from dj_design_system.forms import build_component_form
 from dj_design_system.gallery import GalleryConfig, Variant
 from dj_design_system.parameters.model import ModelParam
+from dj_design_system.parameters.queryset import QuerySetParam
 from dj_design_system.services import canvas as canvas_service
 from dj_design_system.services import control_params as control_params_service
 from dj_design_system.services import docstring as docstring_service
@@ -308,15 +309,20 @@ def get_form_and_sandbox_spec(
         }
         params = component_class.get_params()
         for name, spec in params.items():
-            if (
-                spec.required
-                and isinstance(spec, ModelParam)
-                and name not in form_kwargs
-            ):
-                if fallback := (
-                    initial_data.get(name)
-                    or tag_signature.maximal_spec.params.get(name)
-                ):
+            if not spec.required:
+                continue
+            needs_model_fallback = (
+                isinstance(spec, ModelParam) and name not in form_kwargs
+            )
+            needs_queryset_fallback = isinstance(spec, QuerySetParam) and (
+                name not in form_kwargs
+                or (name not in query_params and not form_kwargs[name].exists())
+            )
+            if needs_model_fallback or needs_queryset_fallback:
+                fallback = initial_data.get(name)
+                if fallback is None:
+                    fallback = tag_signature.maximal_spec.params.get(name)
+                if fallback is not None:
                     form_kwargs[name] = fallback
 
         positional_args = component_class.get_positional_args()

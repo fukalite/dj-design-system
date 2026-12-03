@@ -5,10 +5,13 @@ import logging
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
-from types import SimpleNamespace
+from enum import Enum
+from types import MappingProxyType, SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
+from django.contrib.auth import get_user_model
+from django.db import models
 from django.http import QueryDict
 from django.utils.safestring import SafeData, mark_safe
 
@@ -22,13 +25,21 @@ from dj_design_system.parameters import (
     DateTimeParam,
     DecimalParam,
     DictParam,
+    EnumParam,
     FloatParam,
+    IntegerChoicesParam,
     IntParam,
+    IterableParam,
     JSONObjectParam,
     JSONParam,
     ListParam,
+    MappingParam,
+    QuerySetParam,
     SequenceParam,
     StrParam,
+    TextChoicesParam,
+    TimeParam,
+    URLParam,
     UUIDParam,
 )
 from dj_design_system.services import canvas as canvas_service
@@ -688,3 +699,93 @@ class TestWave3CanvasRoundTrip:
         assert "data-lead='Home'" in rendered
         assert "data-count='2'" in rendered
         assert "data-section='header'" in rendered
+
+
+class _CanvasThemeEnum(Enum):
+    LIGHT = "light"
+    DARK = "dark"
+
+
+class _CanvasStatusChoices(models.TextChoices):
+    OPEN = "open", "Open"
+    CLOSED = "closed", "Closed"
+
+
+class _CanvasPriorityChoices(models.IntegerChoices):
+    LOW = 1, "Low"
+    HIGH = 2, "High"
+
+
+@pytest.mark.django_db
+class TestWave4CanvasRoundTrip:
+    def test_wave4_params_canvas_url_and_render_round_trip(
+        self, register_gallery_component
+    ):
+        User = get_user_model()
+        user = User.objects.create(username="wave4_canvas_user")
+
+        class Wave4CanvasComponent(TagComponent):
+            template_format_str = (
+                "<section data-time='{time_iso}' data-users='{user_count}' "
+                "data-status='{status_label}' data-priority='{priority_label}' "
+                "data-href='{href}' data-theme='{theme_val}'></section>"
+            )
+            starts_at = TimeParam("Start")
+            users = QuerySetParam("auth.User", "Users")
+            theme = EnumParam(_CanvasThemeEnum, "Theme")
+            status = TextChoicesParam(_CanvasStatusChoices, "Status")
+            priority = IntegerChoicesParam(_CanvasPriorityChoices, "Priority")
+            href = URLParam("Href", allow_relative=True)
+            tags = IterableParam("Tags", item_type=str)
+            meta = MappingParam("Meta")
+
+            def get_context(self):
+                context = super().get_context()
+                context["time_iso"] = self.starts_at.isoformat()
+                context["user_count"] = self.users.count()
+                context["status_label"] = self.status.label
+                context["priority_label"] = self.priority.label
+                context["theme_val"] = self.theme.value
+                return context
+
+        register_gallery_component(
+            Wave4CanvasComponent,
+            "wave4_canvas",
+            GalleryConfig(),
+            app_label="demo",
+            relative_path="wave4_canvas",
+        )
+        spec = CanvasSpec(
+            component_name="demo__wave4_canvas",
+            params={
+                "starts_at": datetime.time(9, 15),
+                "users": User.objects.filter(pk=user.pk),
+                "theme": _CanvasThemeEnum.DARK,
+                "status": _CanvasStatusChoices.OPEN,
+                "priority": _CanvasPriorityChoices.HIGH,
+                "href": "/docs/",
+                "tags": (t for t in ["a", "b"]),
+                "meta": MappingProxyType({"k": "v"}),
+            },
+        )
+        url = build_canvas_url(spec, "/_canvas/", registry=component_registry)
+        resolved = resolve_from_get_params(
+            QueryDict(urlsplit(url).query),
+            component_registry,
+        )
+        assert resolved.params["starts_at"] == datetime.time(9, 15)
+        assert list(resolved.params["users"]) == [user]
+        assert resolved.params["theme"] is _CanvasThemeEnum.DARK
+        assert resolved.params["status"] is _CanvasStatusChoices.OPEN
+        assert resolved.params["priority"] is _CanvasPriorityChoices.HIGH
+        assert resolved.params["href"] == "/docs/"
+        assert resolved.params["tags"] == ["a", "b"]
+        assert resolved.params["meta"] == {"k": "v"}
+
+        rendered = render_component(resolved, component_registry, raise_errors=True)
+        assert "data-time='09:15:00'" in rendered
+        assert "data-users='1'" in rendered
+        assert "data-status='Open'" in rendered
+        assert "data-priority='High'" in rendered
+        assert "data-href='/docs/'" in rendered
+        assert "data-theme='dark'" in rendered
