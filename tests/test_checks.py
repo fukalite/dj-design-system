@@ -106,6 +106,24 @@ class TestTypedSettingsSystemChecks:
         error_ids = [m.id for m in messages if isinstance(m, Error)]
         assert "dj_design_system.E004" in error_ids
 
+    def test_e004_rejects_empty_string_prefix_on_app_and_directory(self) -> None:
+        cfg = DesignSystemSettings(
+            apps={
+                "demo_components": AppSettings(
+                    prefix="",
+                    directories={"cards": DirectorySettings(prefix="")},
+                )
+            }
+        )
+        with override_settings(DJ_DESIGN_SYSTEM=cfg):
+            messages = check_design_system_settings()
+        e004_messages = [
+            m
+            for m in messages
+            if isinstance(m, Error) and m.id == "dj_design_system.E004"
+        ]
+        assert len(e004_messages) == 2
+
     def test_e005_reserved_dds_whole_app_prefix(self) -> None:
         cfg = DesignSystemSettings(
             apps={"demo_components": AppSettings(prefix=BUILTIN_PREFIX)}

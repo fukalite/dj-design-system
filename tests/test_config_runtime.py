@@ -353,6 +353,29 @@ class TestPrefixedShortNamesFalseSupport:
             resolved = reg._resolve_namespace_prefix("flat_app", "cards.hero")
         assert resolved == ("flat_app", ("cards", "hero"), FlattenStrategy.ALL)
 
+    def test_empty_string_prefix_does_not_strip_namespace_in_registry(self) -> None:
+        cfg = DesignSystemSettings(
+            apps={
+                "empty_app": AppSettings(
+                    prefix="",
+                    directories={"cards": DirectorySettings(prefix="")},
+                )
+            }
+        )
+        reg = ComponentRegistry()
+        with override_settings(DJ_DESIGN_SYSTEM=cfg):
+            assert reg._resolve_namespace_prefix("empty_app", "") is None
+            assert reg._resolve_namespace_prefix("empty_app", "cards.hero") is None
+
+        info = ComponentInfo(
+            component_class=_DummyWidget,
+            name="widget",
+            app_label="empty_app",
+            relative_path="cards",
+            namespace_prefix="",
+        )
+        assert info.qualified_name == "empty_app__cards__widget"
+
 
 class TestReviewHardeningEdgeCases:
     @pytest.mark.django_db

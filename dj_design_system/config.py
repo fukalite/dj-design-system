@@ -67,7 +67,7 @@ def _coerce_nav_order(
 
 
 def _coerce_slug_sequence(
-    value: Sequence[str] | set[str] | frozenset[str],
+    value: Sequence[str],
     *,
     field_name: str,
 ) -> tuple[str, ...]:
@@ -75,9 +75,57 @@ def _coerce_slug_sequence(
         raise TypeError(
             f"{field_name} must be a sequence of strings, not a bare string."
         )
-    if not isinstance(value, (Sequence, set, frozenset)):
+    if not isinstance(value, Sequence):
         raise TypeError(f"{field_name} must be a sequence of strings.")
     return tuple(str(item) for item in value)
+
+
+def _coerce_app_filter_collection(
+    *,
+    value: Sequence[str] | set[str] | frozenset[str],
+) -> tuple[str, ...]:
+    items = (str(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return tuple(sorted(items))
+    return tuple(items)
+
+
+def _validate_optional_str(*, value: Any, field_name: str) -> None:
+    if value is not None and not isinstance(value, str):
+        raise TypeError(
+            f"{field_name} must be a string or None, got {type(value).__name__}."
+        )
+
+
+def _validate_int(
+    *,
+    value: Any,
+    field_name: str,
+    allow_none: bool = False,
+) -> None:
+    if allow_none and value is None:
+        return
+    if not isinstance(value, int) or isinstance(value, bool):
+        expected = "an int or None" if allow_none else "an int"
+        raise TypeError(f"{field_name} must be {expected}, got {type(value).__name__}.")
+
+
+def _validate_bool(*, value: Any, field_name: str) -> None:
+    if not isinstance(value, bool):
+        raise TypeError(f"{field_name} must be a bool, got {type(value).__name__}.")
+
+
+def _validate_flatten(
+    *,
+    value: Any,
+    field_name: str,
+    allow_none: bool = False,
+) -> None:
+    if allow_none and value is None:
+        return
+    if not isinstance(value, FlattenStrategy):
+        expected = "a FlattenStrategy or None" if allow_none else "a FlattenStrategy"
+        raise TypeError(f"{field_name} must be {expected}, got {type(value).__name__}.")
 
 
 def _hydrate_themes(
@@ -245,6 +293,11 @@ class DirectorySettings:
     nav_order: Sequence[NodeType | str] | str | None = None
 
     def __post_init__(self) -> None:
+        _validate_optional_str(value=self.prefix, field_name="prefix")
+        _validate_flatten(value=self.flatten, field_name="flatten", allow_none=True)
+        _validate_optional_str(value=self.label, field_name="label")
+        _validate_bool(value=self.promote_to_app, field_name="promote_to_app")
+        _validate_int(value=self.order, field_name="order", allow_none=True)
         if self.nav_order is not None:
             object.__setattr__(
                 self,
@@ -267,7 +320,7 @@ class AppSettings:
     prefix: str | None | _UnsetType = UNSET
     flatten: FlattenStrategy | _UnsetType = UNSET
     short_names: bool | _UnsetType = UNSET
-    themes: Sequence[str] | set[str] | frozenset[str] | None | _UnsetType = UNSET
+    themes: Sequence[str] | None | _UnsetType = UNSET
     css: str | Sequence[str] | _UnsetType = UNSET
     extra_css: str | Sequence[str] | _UnsetType = UNSET
     js: str | Sequence[str] | _UnsetType = UNSET
@@ -278,12 +331,22 @@ class AppSettings:
     directories: Mapping[str, DirectorySettings | None] | None | _UnsetType = UNSET
 
     def __post_init__(self) -> None:
+        if self.label is not UNSET:
+            _validate_optional_str(value=self.label, field_name="label")
+        if self.order is not UNSET:
+            _validate_int(value=self.order, field_name="order")
         if self.nav_order is not UNSET:
             object.__setattr__(
                 self,
                 "nav_order",
                 _coerce_nav_order(self.nav_order, field_name="nav_order"),
             )
+        if self.prefix is not UNSET:
+            _validate_optional_str(value=self.prefix, field_name="prefix")
+        if self.flatten is not UNSET:
+            _validate_flatten(value=self.flatten, field_name="flatten")
+        if self.short_names is not UNSET:
+            _validate_bool(value=self.short_names, field_name="short_names")
         if self.themes is not UNSET and self.themes is not None:
             object.__setattr__(
                 self,
@@ -409,13 +472,13 @@ class GallerySettings:
             object.__setattr__(
                 self,
                 "include_apps",
-                tuple(str(item) for item in self.include_apps),
+                _coerce_app_filter_collection(value=self.include_apps),
             )
         if isinstance(self.exclude_apps, (list, tuple, set, frozenset)):
             object.__setattr__(
                 self,
                 "exclude_apps",
-                tuple(str(item) for item in self.exclude_apps),
+                _coerce_app_filter_collection(value=self.exclude_apps),
             )
         object.__setattr__(
             self,

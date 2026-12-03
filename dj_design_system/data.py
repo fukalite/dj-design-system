@@ -176,9 +176,8 @@ class ComponentInfo:
             "fake_app__cards__layouts__hero"
         """
         parts: list[str] = []
-        if self.namespace_prefix is not None:
-            if self.namespace_prefix:
-                parts.append(self.namespace_prefix)
+        if self.namespace_prefix:
+            parts.append(self.namespace_prefix)
 
             rem = (
                 list(self.namespace_remaining_parts)

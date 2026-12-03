@@ -164,10 +164,50 @@ class TestSettingsDataclasses:
             AppSettings(directories={"": DirectorySettings(prefix="ui")})
         with pytest.raises(TypeError, match="themes"):
             AppSettings(themes="dark")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="themes"):
+            AppSettings(themes={"dark", "brand"})  # type: ignore[arg-type]
         with pytest.raises(TypeError, match="css_bundles"):
             AppSettings(css_bundles="main")  # type: ignore[arg-type]
         with pytest.raises(TypeError, match="js_bundles"):
             AppSettings(js_bundles="main")  # type: ignore[arg-type]
+
+    def test_app_and_directory_settings_validate_scalar_types(self) -> None:
+        with pytest.raises(TypeError, match="prefix"):
+            AppSettings(prefix=3)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="short_names"):
+            AppSettings(short_names="false")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="order"):
+            AppSettings(order=True)
+        with pytest.raises(TypeError, match="order"):
+            AppSettings(order="1")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="label"):
+            AppSettings(label=42)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="flatten"):
+            AppSettings(flatten="all")  # type: ignore[arg-type]
+
+        with pytest.raises(TypeError, match="prefix"):
+            DirectorySettings(prefix=3)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="order"):
+            DirectorySettings(order=False)
+        with pytest.raises(TypeError, match="order"):
+            DirectorySettings(order="2")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="label"):
+            DirectorySettings(label=99)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="flatten"):
+            DirectorySettings(flatten="leaf")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="promote_to_app"):
+            DirectorySettings(promote_to_app=1)  # type: ignore[arg-type]
+
+    def test_gallery_settings_rejects_set_app_order_and_sorts_filter_sets(self) -> None:
+        with pytest.raises(TypeError, match="app_order"):
+            GallerySettings(app_order={"zeta", "alpha"})  # type: ignore[arg-type]
+
+        gallery = GallerySettings(
+            include_apps={"zeta", "alpha", "middle"},
+            exclude_apps=frozenset({"omega", "beta"}),
+        )
+        assert gallery.include_apps == ("alpha", "middle", "zeta")
+        assert gallery.exclude_apps == ("beta", "omega")
 
     def test_gallery_settings_defaults_and_nav_order_modes(self) -> None:
         gallery = GallerySettings()

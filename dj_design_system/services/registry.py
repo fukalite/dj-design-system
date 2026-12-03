@@ -216,19 +216,15 @@ class ComponentRegistry:
             dir_cfg = directories.get(candidate_key)
             if dir_cfg is None:
                 continue
-            if dir_cfg.prefix is None and dir_cfg.flatten is None:
+            if not dir_cfg.prefix and dir_cfg.flatten is None:
                 continue
-            prefix = (
-                dir_cfg.prefix
-                if dir_cfg.prefix is not None
-                else candidate_key.split(".")[-1]
-            )
+            prefix = dir_cfg.prefix or candidate_key.split(".")[-1]
             flatten = (
                 dir_cfg.flatten if dir_cfg.flatten is not None else FlattenStrategy.NONE
             )
             return (prefix, tuple(parts[length:]), flatten)
 
-        if app_settings.prefix is not None:
+        if app_settings.prefix:
             return (app_settings.prefix, tuple(parts), app_settings.flatten)
 
         if app_settings.flatten != FlattenStrategy.NONE:

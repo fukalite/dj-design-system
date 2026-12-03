@@ -58,6 +58,12 @@ class TestRootConfigResolution:
             raw["DESIGN_SYSTEM_NAME"] = "Mutated"
             assert config_service.get_config().name == "Mutated"
 
+    def test_legacy_app_themes_set_coerced_in_deterministic_order(self) -> None:
+        raw = {"APP_THEMES": {"demo_components": {"zeta", "alpha", "mid"}}}
+        with override_settings(DJ_DESIGN_SYSTEM=raw):
+            cfg = config_service.get_config()
+        assert cfg.apps["demo_components"].themes == ("alpha", "mid", "zeta")
+
 
 class TestFourTierAppResolution:
     def test_inherits_app_config_defaults_and_project_global_nav_order(self) -> None:

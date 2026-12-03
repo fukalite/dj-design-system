@@ -109,6 +109,8 @@ def _adapt_legacy_app_settings(
             kwargs["themes"] = None
         elif isinstance(raw_theme_val, str):
             kwargs["themes"] = (raw_theme_val,)
+        elif isinstance(raw_theme_val, (set, frozenset)):
+            kwargs["themes"] = tuple(sorted(str(item) for item in raw_theme_val))
         else:
             kwargs["themes"] = tuple(raw_theme_val)
 
