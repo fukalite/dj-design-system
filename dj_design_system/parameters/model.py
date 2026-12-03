@@ -96,7 +96,7 @@ class ModelParam(BaseParam):
             )
         super().__init__(description=description, **kwargs)
 
-    def _resolve_model(self) -> Any:
+    def resolve_model(self) -> Any:
         """Return the model class, resolving a string reference lazily."""
         if not hasattr(self, "_resolved_model"):
             model = self.__class__.Meta.model  # type: ignore[attr-defined]
@@ -111,13 +111,13 @@ class ModelParam(BaseParam):
     @property
     def type(self) -> type:  # type: ignore[override]
         """Return the resolved model class so type labels name the model."""
-        return self._resolve_model()
+        return self.resolve_model()
 
     def _get_fields(self) -> list[str]:
         """Return the list of attribute names to expose in the template context."""
         fields = self.__class__.Meta.fields  # type: ignore[attr-defined]
         if fields == ALL_FIELDS_SENTINEL:
-            model = self._resolve_model()
+            model = self.resolve_model()
             return [f.name for f in model._meta.get_fields() if f.concrete]
         return list(fields)
 
@@ -146,7 +146,7 @@ class ModelParam(BaseParam):
                     )
 
     def _validate_type(self, value: Any) -> None:
-        model_class = self._resolve_model()
+        model_class = self.resolve_model()
         if not isinstance(value, model_class):
             raise TypeError(
                 f"Expected {model_class.__name__} instance but got {type(value)}."
@@ -163,7 +163,7 @@ class ModelParam(BaseParam):
         """Resolve a primary key or existing instance into the configured model."""
         if self._is_optional_blank(value):
             return None
-        model = self._resolve_model()
+        model = self.resolve_model()
         if isinstance(value, model):
             return value
         try:

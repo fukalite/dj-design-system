@@ -4,8 +4,11 @@ import datetime
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
+from enum import Enum
 
 import pytest
+from django.contrib.auth import get_user_model
+from django.db import models
 
 from dj_design_system.components import BlockComponent, TagComponent
 from dj_design_system.data import BLOCK_CONTENT_PLACEHOLDER, GalleryParameter
@@ -17,9 +20,15 @@ from dj_design_system.parameters import (
     DateParam,
     DecimalParam,
     DictParam,
+    EnumParam,
+    IntegerChoicesParam,
+    QuerySetParam,
     SequenceParam,
     StrCSSClassParam,
     StrParam,
+    TextChoicesParam,
+    TimeParam,
+    URLParam,
     UUIDParam,
 )
 from dj_design_system.parameters.base import BaseParam
@@ -1027,3 +1036,55 @@ class TestParamTemplateFormattingHook:
         )
         assert "lead=lead" in sig.minimal
         assert "items=items" in sig.minimal
+
+    @pytest.mark.django_db
+    def test_wave4_params_example_generation_and_template_formatting(self):
+        class _Mode(Enum):
+            LIGHT = "light"
+
+        class _Status(models.TextChoices):
+            DRAFT = "draft", "Draft"
+
+        class _Priority(models.IntegerChoices):
+            LOW = 1, "Low"
+
+        User = get_user_model()
+        user = User.objects.create(username="sig_qs_user")
+
+        class Wave4SigComponent(TagComponent):
+            template_format_str = "<div></div>"
+            href = URLParam("Absolute link")
+            rel = URLParam("Relative link", allow_relative=True)
+            mode = EnumParam(_Mode, "Mode")
+            status = TextChoicesParam(_Status, "Status")
+            priority = IntegerChoicesParam(_Priority, "Priority")
+            users = QuerySetParam("auth.User", "Users")
+            starts_at = TimeParam("Start", required=False)
+
+        generated = generate_tag_signature(Wave4SigComponent)
+        assert generated.minimal_spec.params["href"] == "https://example.com"
+        assert generated.minimal_spec.params["rel"] == "/example/"
+        assert generated.minimal_spec.params["mode"] is _Mode.LIGHT
+        assert generated.minimal_spec.params["status"] is _Status.DRAFT
+        assert generated.minimal_spec.params["priority"] is _Priority.LOW
+        assert list(generated.minimal_spec.params["users"]) == [user]
+        assert 'href="https://example.com"' in generated.minimal
+        assert 'rel="/example/"' in generated.minimal
+        assert "mode=mode" in generated.minimal
+        assert 'status="draft"' in generated.minimal
+        assert "priority=1" in generated.minimal
+        assert "users=users" in generated.minimal
+
+        current = generate_current_tag_signature(
+            Wave4SigComponent,
+            {
+                "href": "https://example.com",
+                "rel": "/docs/",
+                "mode": _Mode.LIGHT,
+                "status": _Status.DRAFT,
+                "priority": _Priority.LOW,
+                "users": User.objects.filter(pk=user.pk),
+                "starts_at": datetime.time(8, 30),
+            },
+        )
+        assert "starts_at=starts_at" in current.minimal

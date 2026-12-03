@@ -610,7 +610,7 @@ def serialize_param_value(*, value: object, param_spec: Any = None) -> str:
         return "true" if value else "false"
     if isinstance(value, Model):
         return str(value.pk)
-    if isinstance(value, (datetime.date, datetime.datetime)):
+    if isinstance(value, (datetime.date, datetime.datetime, datetime.time)):
         return value.isoformat()
     if is_dataclass_instance(value) or isinstance(value, (list, dict)):
         return serialize_json_value(value)

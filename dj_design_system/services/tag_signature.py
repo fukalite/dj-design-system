@@ -16,7 +16,10 @@ from dj_design_system.exceptions import ComponentDoesNotExist
 from dj_design_system.gallery import GalleryConfig, Variant
 from dj_design_system.parameters import (
     BoolParam,
+    EnumParam,
+    QuerySetParam,
     StrParam,
+    URLParam,
 )
 from dj_design_system.parameters.model import ModelParam
 from dj_design_system.services.component import derive_name, get_meta_name
@@ -34,6 +37,9 @@ try:
     HAS_PYGMENTS = True
 except ImportError:
     HAS_PYGMENTS = False
+
+
+QUERYSET_EXAMPLE_MAX_ROWS = 3
 
 
 class TagSignature(NamedTuple):
@@ -92,13 +98,26 @@ def _generate_example_value(
         if param_spec.default is not None:
             return param_spec.default
         return True
+    if isinstance(param_spec, URLParam):
+        return "/example/" if param_spec.allow_relative else "https://example.com"
+    if isinstance(param_spec, EnumParam):
+        return next(iter(param_spec.enum_type))
     if isinstance(param_spec, StrParam):
         examples = ["foo", "bar", "baz"]
         return examples[str_example_index % len(examples)]
 
     if isinstance(param_spec, ModelParam):
-        model = param_spec._resolve_model()
+        model = param_spec.resolve_model()
         return model.objects.order_by("-pk").first()
+
+    if isinstance(param_spec, QuerySetParam):
+        model = param_spec.resolve_model()
+        pk_list = list(
+            model.objects.order_by("-pk").values_list("pk", flat=True)[
+                :QUERYSET_EXAMPLE_MAX_ROWS
+            ]
+        )
+        return model.objects.filter(pk__in=pk_list).order_by("-pk")
 
     return param_spec.default if param_spec.default is not None else None
 

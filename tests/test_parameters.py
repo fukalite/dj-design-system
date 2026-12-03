@@ -4,12 +4,17 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from enum import Enum
+from types import MappingProxyType
 from typing import Any, Optional
 
 import pytest
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.core.files import File
 from django.core.files.images import ImageFile
 from django.core.validators import EmailValidator
+from django.db import models
 from django.utils.safestring import SafeString, mark_safe
 
 from dj_design_system import parameters as parameters_module
@@ -22,18 +27,26 @@ from dj_design_system.parameters import (
     DateTimeParam,
     DecimalParam,
     DictParam,
+    EnumParam,
     FieldParam,
     FileParam,
     FloatParam,
     ImageParam,
+    IntegerChoicesParam,
     IntParam,
+    IterableParam,
     JSONObjectParam,
     JSONParam,
     ListParam,
+    MappingParam,
     ModelParam,
+    QuerySetParam,
     SequenceParam,
     StrCSSClassParam,
     StrParam,
+    TextChoicesParam,
+    TimeParam,
+    URLParam,
     UUIDParam,
 )
 from dj_design_system.parameters.base import (
@@ -192,7 +205,7 @@ class TestModelResolution:
     def test_resolve_class_reference(self):
         param = FakeUserParam("A user")
         param.__set_name__(None, "user")
-        assert param._resolve_model() is FakeUser
+        assert param.resolve_model() is FakeUser
 
     @pytest.mark.django_db
     def test_resolve_string_reference(self):
@@ -206,7 +219,7 @@ class TestModelResolution:
 
         param = StringRefParam("A user")
         param.__set_name__(None, "user")
-        resolved = param._resolve_model()
+        resolved = param.resolve_model()
         assert resolved.__name__ == "User"
 
     def test_type_is_resolved_model(self):
@@ -1931,3 +1944,381 @@ class TestDataclassParamAndReconstruction:
             req_param.deserialize('{"unknown": 1}')
         with pytest.raises(TypeError, match="Expected _AddressData but got dict"):
             req_param.serialize({"city": "London"})
+
+
+class _ColorEnum(Enum):
+    RED = 1
+    BLUE = 2
+
+
+class _ToneEnum(Enum):
+    NEUTRAL = "neutral"
+    HIGH_CONTRAST = "high_contrast"
+
+
+class _EmptyEnum(Enum):
+    pass
+
+
+class _ArticleStatus(models.TextChoices):
+    DRAFT = "draft", "Draft Article"
+    PUBLISHED = "published", "Published Article"
+
+
+class _NullableIconChoice(models.TextChoices):
+    NONE = "", "No Icon"
+    ARROW = "arrow", "Arrow"
+
+
+class _TaskPriority(models.IntegerChoices):
+    LOW = 1, "Low Priority"
+    HIGH = 2, "High Priority"
+
+
+class TestIterableParam:
+    def test_materialises_generators_sets_and_dict_values_for_repeated_iteration(self):
+        class FeedComponent(TagComponent):
+            template_format_str = "<div></div>"
+            items = IterableParam("Items", item_type=int, min_items=1, max_items=4)
+
+        comp_gen = FeedComponent(items=(n * 2 for n in range(1, 4)))
+        assert comp_gen.items == [2, 4, 6]
+        assert list(comp_gen.items) == [2, 4, 6]
+        assert list(comp_gen.items) == [2, 4, 6]
+
+        comp_set = FeedComponent(items={1, 2})
+        assert isinstance(comp_set.items, list)
+        assert set(comp_set.items) == {1, 2}
+
+        comp_vals = FeedComponent(items={"a": 10, "b": 20}.values())
+        assert comp_vals.items == [10, 20]
+
+    @pytest.mark.django_db
+    def test_materialises_django_queryset_with_item_type_validation(self):
+        User = get_user_model()
+        user = User.objects.create(username="iterable_qs_user")
+
+        class UsersComponent(TagComponent):
+            template_format_str = "<div></div>"
+            users = IterableParam("Users", item_type=User)
+
+        comp = UsersComponent(users=User.objects.filter(pk=user.pk))
+        assert comp.users == [user]
+
+    @pytest.mark.parametrize(
+        "bad_value",
+        [
+            "abc",
+            b"abc",
+            bytearray(b"abc"),
+            memoryview(b"abc"),
+            {"a": 1},
+            MappingProxyType({"a": 1}),
+            123,
+        ],
+    )
+    def test_rejects_strings_bytes_mappings_and_non_iterables(self, bad_value):
+        class FeedComponent(TagComponent):
+            template_format_str = "<div></div>"
+            items = IterableParam("Items")
+
+        with pytest.raises(TypeError):
+            FeedComponent(items=bad_value)
+
+    def test_type_name_serialize_generator_and_deserialize(self):
+        param = IterableParam("Addresses", item_type=_AddressData)
+        assert param.type_name == "Iterable[_AddressData]"
+        assert (
+            param.serialize((a for a in [_AddressData(city="Leeds")]))
+            == '[{"city": "Leeds", "postcode": "SW1A"}]'
+        )
+        assert param.deserialize('[{"city": "York"}]') == [_AddressData(city="York")]
+        assert param.deserialize({_AddressData(city="York")}) == [
+            _AddressData(city="York")
+        ]
+
+
+class TestMappingParam:
+    def test_accepts_mappings_preserving_type_and_rejects_non_mappings(self):
+        class MetaComponent(TagComponent):
+            template_format_str = "<div></div>"
+            data = MappingParam("Metadata")
+
+        proxy = MappingProxyType({"k": "v"})
+        comp = MetaComponent(data=proxy)
+        assert comp.data is proxy
+        assert MetaComponent(data={"a": 1}).data == {"a": 1}
+
+        with pytest.raises(TypeError, match="Expected Mapping but got list"):
+            MetaComponent(data=[("a", 1)])
+        with pytest.raises(TypeError, match="Expected Mapping but got str"):
+            MetaComponent(data='{"a": 1}')
+
+    def test_metadata_serialize_and_deserialize_round_trip(self):
+        param = MappingParam("Metadata", required=False)
+        assert param.type_name == "Mapping"
+        assert param.is_structured is True
+        wire = param.serialize(MappingProxyType({"k": 1}))
+        assert wire == '{"k": 1}'
+        assert param.deserialize(wire) == {"k": 1}
+        assert param.deserialize("") is None
+        assert param.deserialize("null") is None
+        assert param.serialize(None) == ""
+        with pytest.raises(ValueError, match="expected JSON object for MappingParam"):
+            MappingParam("Metadata", required=True).deserialize("[1, 2]")
+
+
+class TestTimeParam:
+    def test_strict_time_validation_and_wire_round_trip(self):
+        param = TimeParam("Start time", required=False)
+        sample = datetime.time(14, 30, 15)
+        param.validate(sample)
+        assert param.deserialize(param.serialize(sample)) == sample
+        assert param.deserialize(sample) == sample
+        assert param.deserialize("") is None
+        assert param.serialize(None) == ""
+        assert param.format_for_template("starts_at", sample) == "starts_at"
+
+        with pytest.raises(TypeError, match="Expected time but got datetime"):
+            param.validate(datetime.datetime(2026, 12, 3, 14, 30))
+        with pytest.raises(TypeError, match="Expected time but got date"):
+            param.validate(datetime.date(2026, 12, 3))
+        with pytest.raises(TypeError, match="Expected time but got str"):
+            param.validate("14:30")
+        with pytest.raises(ValueError, match="expected ISO time"):
+            param.deserialize("25:99")
+        with pytest.raises(ValueError, match="expected time"):
+            param.deserialize(123)
+
+
+@pytest.mark.django_db
+class TestQuerySetParam:
+    def test_init_validation_and_lazy_type_name(self):
+        with pytest.raises(ValueError, match="must not be blank"):
+            QuerySetParam("   ")
+        with pytest.raises(TypeError, match="Expected a Django Model subclass"):
+            QuerySetParam(dict)  # type: ignore[arg-type]
+
+        lazy_param = QuerySetParam("auth.User", "Users")
+        assert lazy_param.type_name == "QuerySet[User]"
+        User = get_user_model()
+        assert lazy_param.resolve_model() is User
+        assert lazy_param.type_name == "QuerySet[User]"
+
+    def test_strict_queryset_and_model_validation(self):
+        User = get_user_model()
+        user = User.objects.create(username="qs_strict_user")
+        param = QuerySetParam(User, "Users")
+
+        param.validate(User.objects.filter(pk=user.pk))
+        with pytest.raises(TypeError, match="Expected QuerySet\\[User\\] but got list"):
+            param.validate([user])
+        with pytest.raises(
+            TypeError, match="Expected QuerySet\\[User\\] but got QuerySet\\[Group\\]"
+        ):
+            param.validate(Group.objects.all())
+
+    def test_wire_serialize_deserialize_and_template_formatting(self):
+        User = get_user_model()
+        u1 = User.objects.create(username="qs_wire_1")
+        u2 = User.objects.create(username="qs_wire_2")
+        param = QuerySetParam("auth.User", "Users", required=False)
+
+        qs = User.objects.filter(pk__in=[u1.pk, u2.pk]).order_by("pk")
+        wire = param.serialize(qs)
+        assert wire == f"{u1.pk},{u2.pk}"
+        assert set(param.deserialize(wire).values_list("pk", flat=True)) == {
+            u1.pk,
+            u2.pk,
+        }
+        assert set(param.deserialize([u1.pk, u2.pk]).values_list("pk", flat=True)) == {
+            u1.pk,
+            u2.pk,
+        }
+        assert set(param.deserialize([u1]).values_list("pk", flat=True)) == {u1.pk}
+        assert param.deserialize(qs) is qs
+        assert param.deserialize("") is None
+        assert param.serialize(None) == ""
+        assert param.format_for_template("users", qs) == "users"
+
+        req_param = QuerySetParam(User, "Users", required=True)
+        assert list(req_param.deserialize("")) == []
+        with pytest.raises(ValueError, match="expected QuerySet\\[User\\]"):
+            req_param.deserialize(Group.objects.all())
+        with pytest.raises(ValueError, match="invalid primary key value"):
+            req_param.deserialize("not-an-int")
+        with pytest.raises(ValueError, match="invalid primary key value"):
+            req_param.deserialize([True])
+        with pytest.raises(ValueError, match="expected QuerySet, primary key list"):
+            req_param.deserialize(123)
+
+
+class TestEnumAndDjangoChoicesParams:
+    def test_enum_param_strict_python_attrs_classes_and_wire_round_trip(self):
+        with pytest.raises(TypeError, match="Expected an Enum subclass"):
+            EnumParam(str)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="at least one member"):
+            EnumParam(_EmptyEnum)
+
+        tone_param = EnumParam(_ToneEnum, "Tone", data_attr=True, css_class=True)
+        assert tone_param.type_name == "_ToneEnum"
+        tone_param.validate(_ToneEnum.HIGH_CONTRAST)
+        with pytest.raises(TypeError, match="Expected _ToneEnum but got str"):
+            tone_param.validate("high_contrast")
+
+        assert tone_param.get_html_attributes("tone", _ToneEnum.HIGH_CONTRAST) == {
+            "data-tone": "high_contrast"
+        }
+        assert tone_param.get_css_classes("tone", _ToneEnum.HIGH_CONTRAST) == [
+            "high-contrast"
+        ]
+        assert tone_param.serialize(_ToneEnum.HIGH_CONTRAST) == "high_contrast"
+        assert tone_param.deserialize("high_contrast") is _ToneEnum.HIGH_CONTRAST
+        assert tone_param.deserialize("HIGH_CONTRAST") is _ToneEnum.HIGH_CONTRAST
+        assert tone_param.format_for_template("tone", _ToneEnum.NEUTRAL) == "tone"
+
+        color_param = EnumParam(_ColorEnum, "Colour", required=False)
+        assert color_param.serialize(_ColorEnum.RED) == "1"
+        assert color_param.deserialize("1") is _ColorEnum.RED
+        assert color_param.deserialize(2) is _ColorEnum.BLUE
+        assert color_param.deserialize("BLUE") is _ColorEnum.BLUE
+        assert color_param.deserialize("") is None
+        with pytest.raises(ValueError, match="expected valid _ColorEnum"):
+            color_param.deserialize(True)
+        with pytest.raises(ValueError, match="expected valid _ColorEnum"):
+            color_param.deserialize("GREEN")
+
+    def test_text_choices_param_coerces_primitives_preserving_label(self):
+        with pytest.raises(TypeError, match="Expected a Django TextChoices subclass"):
+            TextChoicesParam(_ToneEnum)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="Expected one of"):
+            TextChoicesParam(_ArticleStatus, choices=["bogus"])
+
+        class ArticleComponent(TagComponent):
+            template_format_str = "<span>{status}</span>"
+            status = TextChoicesParam(_ArticleStatus, "Status", data_attr=True)
+
+        from_raw = ArticleComponent(status="  draft  ")
+        assert isinstance(from_raw.status, _ArticleStatus)
+        assert from_raw.status is _ArticleStatus.DRAFT
+        assert from_raw.status == "draft"
+        assert from_raw.status.label == "Draft Article"
+        assert ArticleComponent(status=_ArticleStatus.PUBLISHED).status.label == (
+            "Published Article"
+        )
+
+        param = ArticleComponent.get_params()["status"]
+        assert param.type_name == "_ArticleStatus"
+        assert param.serialize(_ArticleStatus.DRAFT) == "draft"
+        assert param.deserialize("draft") is _ArticleStatus.DRAFT
+        assert param.deserialize("PUBLISHED") is _ArticleStatus.PUBLISHED
+        assert param.format_for_template("status", _ArticleStatus.DRAFT) == '"draft"'
+
+        with pytest.raises(ValueError, match="Expected one of"):
+            ArticleComponent(status="archived")
+        with pytest.raises(TypeError, match="Expected _ArticleStatus but got int"):
+            ArticleComponent(status=1)
+
+        nullable_param = TextChoicesParam(_NullableIconChoice, "Icon")
+        assert nullable_param.clean("") is _NullableIconChoice.NONE
+
+    def test_integer_choices_param_coerces_ints_rejects_bool_and_preserves_label(self):
+        with pytest.raises(
+            TypeError, match="Expected a Django IntegerChoices subclass"
+        ):
+            IntegerChoicesParam(_ColorEnum)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="Expected one of"):
+            IntegerChoicesParam(_TaskPriority, choices=[99])
+
+        class TaskComponent(TagComponent):
+            template_format_str = "<span>{priority}</span>"
+            priority = IntegerChoicesParam(_TaskPriority, "Priority")
+
+        from_int = TaskComponent(priority=1)
+        assert isinstance(from_int.priority, _TaskPriority)
+        assert from_int.priority is _TaskPriority.LOW
+        assert from_int.priority == 1
+        assert from_int.priority.label == "Low Priority"
+
+        with pytest.raises(TypeError, match="Expected _TaskPriority but got bool"):
+            TaskComponent(priority=True)
+        with pytest.raises(ValueError, match="Expected one of"):
+            TaskComponent(priority=99)
+
+        param = TaskComponent.get_params()["priority"]
+        assert param.type_name == "_TaskPriority"
+        assert param.serialize(_TaskPriority.HIGH) == "2"
+        assert param.deserialize("2") is _TaskPriority.HIGH
+        assert param.deserialize(1) is _TaskPriority.LOW
+        assert param.deserialize("HIGH") is _TaskPriority.HIGH
+        assert param.format_for_template("priority", _TaskPriority.LOW) == "1"
+        with pytest.raises(ValueError, match="expected valid _TaskPriority"):
+            param.deserialize(True)
+        with pytest.raises(ValueError, match="expected valid _TaskPriority"):
+            param.deserialize("99")
+
+
+class TestURLParam:
+    def test_strict_absolute_defaults_and_custom_schemes(self):
+        with pytest.raises(ValueError, match="URL schemes must not be empty"):
+            URLParam("Link", schemes=())
+        with pytest.raises(ValueError, match="must not contain blank values"):
+            URLParam("Link", schemes=(" ",))
+        with pytest.raises(TypeError, match="URL schemes must be str"):
+            URLParam("Link", schemes=(123,))  # type: ignore[arg-type]
+
+        param = URLParam("Link")
+        param.validate("https://example.com/path?a=1#frag")
+        param.validate("http://localhost:8000/")
+
+        for bad in (
+            "/about/",
+            "//evil.com/phish",
+            "javascript:alert(1)",
+            "ftp://files.example.com",
+            "not-a-url",
+            "",
+        ):
+            with pytest.raises(ValueError):
+                param.validate(bad)
+
+        ftp_param = URLParam("FTP", schemes=("http", "https", "ftp"))
+        ftp_param.validate("ftp://files.example.com/archive.zip")
+
+    def test_allow_relative_permits_relative_paths_and_rejects_protocol_relative_and_bad_schemes(
+        self,
+    ):
+        param = URLParam("Href", allow_relative=True)
+        for valid in (
+            "/about/",
+            "/",
+            "./foo",
+            "../bar",
+            "?q=1",
+            "#section",
+            "https://example.com/docs/",
+        ):
+            param.validate(valid)
+
+        for rejected in (
+            "//evil.com/phish",
+            "/\\evil.com/phish",
+            "\\evil.com",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "ftp://files.example.com",
+            "not-a-url",
+            "example.com/no-scheme",
+            "/has space",
+        ):
+            with pytest.raises(ValueError):
+                param.validate(rejected)
+
+    def test_optional_url_param_allows_empty_default_and_strips(self):
+        class LinkComponent(TagComponent):
+            template_format_str = "<a href='{href}'></a>"
+            href = URLParam("Href", allow_relative=True, required=False, default="")
+
+        assert LinkComponent().href == ""
+        assert LinkComponent(href="  /docs/  ").href == "/docs/"
