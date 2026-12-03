@@ -474,14 +474,21 @@ class ComponentRegistry:
         if info.tag_type is TagType.BLOCK:
             library.simple_block_tag(name=tag_name)(tag_func)
             library.tag(
-                tag_name, _expose_block_nodelist(library.tags[tag_name], tag_func)
+                tag_name,
+                _expose_block_nodelist(
+                    compile_func=library.tags[tag_name], tag_func=tag_func
+                ),
             )
             return
 
         library.simple_tag(name=tag_name)(tag_func)
 
 
-def _expose_block_nodelist(compile_func: Callable, tag_func: Callable) -> Callable:
+def _expose_block_nodelist(
+    *,
+    compile_func: Callable[[Parser, Token], Node],
+    tag_func: Callable[..., Any],
+) -> Callable[[Parser, Token], Node]:
     """Make nodes from a ``simple_block_tag`` visible to template inheritance.
 
     Django's ``SimpleBlockNode`` keeps its contents in ``nodelist`` but

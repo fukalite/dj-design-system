@@ -7,6 +7,7 @@ Django's ``SimpleBlockNode`` does not expose its ``nodelist`` to
 """
 
 import pytest
+from django import template
 from django.template import Context, Engine, engines
 
 from dj_design_system.services.registry import ComponentRegistry
@@ -95,8 +96,6 @@ def test_registered_block_tag_keeps_wrapped_tag_function(
     registry_with_demo_components: ComponentRegistry, tag_name: str
 ):
     """The wrapped compile function still exposes the component's tag function."""
-    from django import template
-
     lib = template.Library()
     registry_with_demo_components.register_templatetags(lib)
 
