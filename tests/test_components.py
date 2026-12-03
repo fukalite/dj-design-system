@@ -2,7 +2,7 @@ import pytest
 from django.test import override_settings
 
 from dj_design_system.components import TagComponent
-from dj_design_system.parameters import StrParam
+from dj_design_system.parameters import BoolParam, IntParam, StrParam
 
 
 # ---------------------------------------------------------------------------
@@ -291,6 +291,75 @@ class TestComponentHtmlAttributes:
         # Should not be in attrs because they are not set and have no default
         assert "variant_attr" not in ctx2
         assert "attrs" in ctx2 and ctx2["attrs"] == ""
+
+    def test_empty_and_whitespace_attrs_omitted_unless_allow_empty_attr(self):
+        class EmptyAttrComponent(TagComponent):
+            title = StrParam("Title", required=False, default="", attr="title")
+            note = StrParam(
+                "Note",
+                required=False,
+                default="   ",
+                strip=False,
+                data_attr="note",
+            )
+            alt = StrParam(
+                "Alt",
+                required=False,
+                attr="alt",
+                allow_empty_attr=True,
+            )
+            count = IntParam("Count", required=False, default=0, data_attr="count")
+            expanded = BoolParam(
+                "Expanded",
+                required=False,
+                default=False,
+                attr="aria-expanded",
+            )
+            template_format_str = "<img {attrs} />"
+
+        ctx = EmptyAttrComponent(alt="").get_context()
+        assert "title_attr" not in ctx
+        assert "note_attr" not in ctx
+        assert ctx["alt_attr"] == 'alt=""'
+        assert ctx["count_attr"] == 'data-count="0"'
+        assert ctx["expanded_attr"] == 'aria-expanded="false"'
+        assert 'title=""' not in ctx["attrs"]
+        assert "data-note" not in ctx["attrs"]
+        assert 'alt=""' in ctx["attrs"]
+        assert 'data-count="0"' in ctx["attrs"]
+        assert 'aria-expanded="false"' in ctx["attrs"]
+
+        ctx_unset_alt = EmptyAttrComponent().get_context()
+        assert "alt_attr" not in ctx_unset_alt
+        assert "alt=" not in ctx_unset_alt["attrs"]
+
+    def test_custom_get_html_attributes_filters_none_and_blank_values(self):
+        class _MultiAttrParam(StrParam):
+            def get_html_attributes(self, param_name, value):
+                return {
+                    "data-blank": "",
+                    "data-spaces": "   ",
+                    "data-none": None,
+                    "data-zero": 0,
+                    "data-value": value,
+                }
+
+        class DefaultComponent(TagComponent):
+            item = _MultiAttrParam("Item", required=False)
+            template_format_str = "<div {attrs}></div>"
+
+        class OptInComponent(TagComponent):
+            item = _MultiAttrParam("Item", required=False, allow_empty_attr=True)
+            template_format_str = "<div {attrs}></div>"
+
+        default_ctx = DefaultComponent(item="ok").get_context()
+        assert default_ctx["item_attr"] == 'data-zero="0" data-value="ok"'
+
+        opt_in_ctx = OptInComponent(item="ok").get_context()
+        assert (
+            opt_in_ctx["item_attr"]
+            == 'data-blank="" data-spaces="   " data-zero="0" data-value="ok"'
+        )
 
 
 class TestGetParamsCache:

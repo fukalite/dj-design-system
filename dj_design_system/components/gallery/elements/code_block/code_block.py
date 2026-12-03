@@ -33,7 +33,11 @@ class CodeBlock(components.TagComponent):
         - Providing one-click clipboard copy functionality with accessible status feedback and bubbling ``dds:copy`` custom events.
     """
 
-    code = parameters.StrParam(description="Source code snippet to render.")
+    code = parameters.StrParam(
+        description="Source code snippet to render.",
+        strip=False,
+        allow_blank=True,
+    )
     language = parameters.StrParam(
         description="Code language identifier.",
         default=DEFAULT_LANGUAGE,
