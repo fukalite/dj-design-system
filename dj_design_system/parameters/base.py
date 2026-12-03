@@ -1,30 +1,47 @@
-import datetime
-import uuid
-import warnings
-from decimal import Decimal
-from typing import Any, Optional
+import copy
+import dataclasses
+import json
+import types
+from collections.abc import Callable, Sequence
+from typing import Any, ClassVar
 
-from django.core.files import File
-from django.core.files.images import ImageFile
-
-
-_MISSING = object()
+from django.core.exceptions import ValidationError
 
 
-def _get_type_name(t: Any) -> str:
-    import types
-
-    if isinstance(t, tuple):
-        return " | ".join(_get_type_name(item) for item in t)
-    if isinstance(t, types.UnionType):
-        return " | ".join(_get_type_name(item) for item in t.__args__)
-    return getattr(t, "__name__", str(t))
+MISSING = object()
+VALID_ATTR_STYLES: frozenset[str] = frozenset({"string", "boolean"})
+TRUTHY_BOOL_STRINGS: frozenset[str] = frozenset({"true", "1", "yes"})
+MUTABLE_DEFAULT_TYPES: tuple[type, ...] = (list, dict, set)
+EMPTY_CHOICES_ERROR = "Choices must not be empty"
 
 
-# ---------------------------------------------------------------------------
-# Helper functions for CSS class generation – reused by both parameter classes
-# and ModelParam for consistency and DRY principles.
-# ---------------------------------------------------------------------------
+def format_type_name(param_type: Any) -> str:
+    """Return a human-readable label for a parameter type annotation or tuple."""
+    if isinstance(param_type, tuple):
+        return " | ".join(format_type_name(item) for item in param_type)
+    if isinstance(param_type, types.UnionType):
+        return " | ".join(format_type_name(item) for item in param_type.__args__)
+    return getattr(param_type, "__name__", str(param_type))
+
+
+def _json_serialise_default(obj: Any) -> Any:
+    """Fallback encoder converting dataclass instances via asdict and other objects via str."""
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return dataclasses.asdict(obj)
+    return str(obj)
+
+
+def serialize_json_value(value: Any) -> str:
+    """Serialise a structured value to JSON, encoding dataclass instances via asdict."""
+    return json.dumps(value, default=_json_serialise_default)
+
+
+def parse_json_wire_value(*, value: str, param_type_name: str) -> Any:
+    """Parse a JSON wire string, raising ValueError on decode failure."""
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"expected valid JSON for {param_type_name}.") from exc
 
 
 def generate_bool_css_class(param_name: str, value: Any) -> list[str]:
@@ -42,91 +59,175 @@ def generate_str_css_class(value: Any) -> list[str]:
 
 
 class BaseParam:
-    """
-    Uses the descriptor protocol to define parameters for components, including type validation, default values, and documentation generation.
+    """Descriptor defining a typed, validated component parameter.
 
-    See https://docs.python.org/3/howto/descriptor.html for more on the descriptor protocol.
+    Parameters own their lifecycle (``clean`` -> ``validate``), type label
+    (``type_name``), wire serialisation (``serialize`` / ``deserialize``), and
+    template snippet formatting (``format_for_template``). Custom subclasses
+    may optionally define ``get_form_field(self, name: str)`` to override
+    sandbox form field construction.
     """
 
-    type: type | tuple[type, ...]
+    type: type | tuple[type, ...] | types.UnionType
+    is_structured: ClassVar[bool] = False
     required: bool
-    description: Optional[str]
-    default: Optional[Any]
-    choices: Optional[list[Any]]
-    name: str
-    private_name: str
+    description: str | None
+    default: Any
+    default_factory: Callable[[], Any] | None
+    choices: list[Any] | None
+    validators: tuple[Callable[[Any], Any], ...]
+    name: str = ""
+    private_name: str = ""
+    _default_cache_name: str = ""
 
     def __init__(
         self,
-        description: Optional[str] = None,
+        description: str | None = None,
         *,
-        required: Optional[bool] = True,
-        default: Optional[Any] = _MISSING,
-        choices: Optional[list[Any]] = None,
+        required: bool | None = True,
+        default: Any = MISSING,
+        default_factory: Callable[[], Any] | None = None,
+        choices: Sequence[Any] | None = None,
         css_class: str | bool = False,
         attr: str | bool = False,
         data_attr: str | bool = False,
         attr_style: str = "string",
-    ):
+        validators: Sequence[Callable[[Any], Any]] = (),
+    ) -> None:
+        if attr_style not in VALID_ATTR_STYLES:
+            valid_styles = ", ".join(sorted(VALID_ATTR_STYLES))
+            raise ValueError(
+                f"Invalid attr_style {attr_style!r}; expected one of: {valid_styles}."
+            )
+        if default is not MISSING and default_factory is not None:
+            raise ValueError("Cannot specify both 'default' and 'default_factory'.")
+        if default_factory is not None and not callable(default_factory):
+            raise TypeError(
+                f"Expected callable for default_factory but got {type(default_factory).__name__}."
+            )
+
         self.description = description
         self.required = bool(required)
-        self.choices = choices
         self.css_class = css_class
         self.attr = attr
         self.data_attr = data_attr
         self.attr_style = attr_style
+        self.validators = tuple(validators)
+        self.default_factory = default_factory
+        self.choices = None
 
-        if default is not _MISSING:
-            self.default = default
-            self.validate(default)
+        if choices is not None:
+            raw_choices = list(choices)
+            if not raw_choices:
+                raise ValueError(EMPTY_CHOICES_ERROR)
+            cleaned_choices: list[Any] = []
+            for choice in raw_choices:
+                cleaned_choice = self.clean(choice)
+                self.validate(cleaned_choice)
+                cleaned_choices.append(cleaned_choice)
+            self.choices = cleaned_choices
+
+        if default is not MISSING:
+            cleaned_default = self.clean(default)
+            self.validate(cleaned_default)
+            self.default = cleaned_default
         else:
             self.default = None
 
-    def validate(self, value):
+    @property
+    def type_name(self) -> str:
+        """Return the human-readable type name for docs, errors, and API payloads."""
+        return format_type_name(self.type)
+
+    def clean(self, value: Any) -> Any:
+        """Normalise an incoming value prior to validation.
+
+        Subclasses overriding ``clean`` should pass ``None`` through unchanged
+        (or raise explicitly) so ``validate`` enforces ``required=True``.
+        """
+        return value
+
+    def _validate_type(self, value: Any) -> None:
+        """Raise TypeError when value does not match this parameter's declared type."""
+        if not isinstance(value, self.type):
+            raise TypeError(
+                f"Expected {self.type_name} but got {type(value).__name__}."
+            )
+
+    def _run_validators(self, value: Any) -> None:
+        """Run configured validators, adapting Django ValidationError to ValueError."""
+        for validator in self.validators:
+            try:
+                validator(value)
+            except ValidationError as exc:
+                raise ValueError("; ".join(exc.messages)) from exc
+
+    def validate(self, value: Any) -> None:
+        """Validate value type, allowed choices, and configured validators."""
         if value is None and not self.required:
             return
 
-        if not isinstance(value, self.type):
-            type_name = _get_type_name(self.type)
-            raise TypeError(f"Expected {type_name} but got {type(value).__name__}.")
+        self._validate_type(value)
         if self.choices is not None and not self.choices:
-            raise ValueError("Choices must not be empty")
+            raise ValueError(EMPTY_CHOICES_ERROR)
         if self.choices and value not in self.choices:
             raise ValueError(f"Expected one of {self.choices} but got {value}.")
+        self._run_validators(value)
+
+    def _is_optional_blank(self, value: Any) -> bool:
+        """Return True when value is None or blank text on an optional parameter."""
+        if self.required:
+            return False
+        return value is None or (isinstance(value, str) and not value.strip())
+
+    def serialize(self, value: Any) -> str:
+        """Serialise a typed Python value to its external string wire representation."""
+        if value is None and not self.required:
+            return ""
+        self._validate_type(value)
+        return str(value)
+
+    def deserialize(self, value: Any) -> Any:
+        """Deserialise a wire string or JSON primitive into a Python value."""
+        return value
+
+    def format_for_template(self, param_name: str, value: Any) -> str:
+        """Format a parameter value for Django template tag documentation snippets."""
+        if isinstance(value, bool):
+            return str(value)
+        if isinstance(value, str):
+            return f'"{value}"'
+        return str(value)
 
     def docstring(self) -> str:
+        """Build a concise single-line parameter API description."""
         docstr = self.name
-
-        type_name = _get_type_name(self.type)
-
         if self.required:
-            docstr += f": {type_name}"
+            docstr += f": {self.type_name}"
         else:
-            docstr += f": Optional[{type_name}]"
+            docstr += f": Optional[{self.type_name}]"
         if self.default is not None:
             docstr += f" (default: {self.default})"
+        elif self.default_factory is not None:
+            factory_name = getattr(
+                self.default_factory, "__name__", str(self.default_factory)
+            )
+            docstr += f" (default: {factory_name}())"
         if self.description:
             docstr += f" - {self.description}"
         return docstr
 
     def get_extra_context(self, param_name: str, value: Any) -> dict[str, Any]:
-        """Return additional context variables to add to the component's template context.
-
-        Override in subclasses (e.g. ModelParam) to inject extra context
-        derived from the parameter value.
-        """
+        """Return additional context variables derived from the parameter value."""
         return {}
 
     def get_css_classes(self, param_name: str, value: Any) -> list[str]:
-        """Return CSS classes derived from the parameter value.
-
-        Override in subclasses to produce CSS classes from the parameter.
-        """
+        """Return CSS classes derived from the parameter value."""
         return []
 
     def get_html_attributes(self, param_name: str, value: Any) -> dict[str, Any]:
         """Return HTML attributes derived from the parameter value."""
-        attrs = {}
+        attrs: dict[str, Any] = {}
         if self.attr:
             attr_name = (
                 self.attr
@@ -144,136 +245,41 @@ class BaseParam:
         return attrs
 
     def has_been_set(self, obj: Any) -> bool:
-        """Return True if the parameter has been explicitly set on the given component instance."""
+        """Return True if the parameter has been explicitly set on the component instance."""
         return hasattr(obj, self.private_name)
 
-    def __set_name__(self, owner, name) -> None:
+    def __set_name__(self, owner: Any, name: str) -> None:
         self.name = name
-        self.private_name = "_" + name
+        self.private_name = f"_{name}"
+        self._default_cache_name = f"_default_{name}"
 
-    def __get__(self, obj, objtype=None) -> Any | None:
+    def __get__(self, obj: Any, objtype: Any = None) -> Any:
         if obj is None:
             return self
         if hasattr(obj, self.private_name):
             return getattr(obj, self.private_name)
+        if self.default_factory is not None:
+            if not self._default_cache_name:
+                factory_value = self.clean(self.default_factory())
+                self.validate(factory_value)
+                return factory_value
+            if not hasattr(obj, self._default_cache_name):
+                factory_value = self.clean(self.default_factory())
+                self.validate(factory_value)
+                setattr(obj, self._default_cache_name, factory_value)
+            return getattr(obj, self._default_cache_name)
+        if isinstance(self.default, MUTABLE_DEFAULT_TYPES):
+            if not self._default_cache_name:
+                return copy.copy(self.default)
+            if not hasattr(obj, self._default_cache_name):
+                setattr(obj, self._default_cache_name, copy.copy(self.default))
+            return getattr(obj, self._default_cache_name)
         return self.default
 
-    def __set__(self, obj, value) -> None:
-        self.validate(value)
-        setattr(obj, self.private_name, value)
+    def __set__(self, obj: Any, value: Any) -> None:
+        cleaned = self.clean(value)
+        self.validate(cleaned)
+        setattr(obj, self.private_name, cleaned)
 
-    def __str__(self):
-        type_name = _get_type_name(self.type)
-        return f"<BaseParam {self.name} of type {type_name}>"
-
-
-class StrParam(BaseParam):
-    type = str
-
-    def get_css_classes(self, param_name: str, value: Any) -> list[str]:
-        if isinstance(self.css_class, str):
-            return [self.css_class] if value else []
-        elif self.css_class:
-            return generate_str_css_class(value)
-        return super().get_css_classes(param_name, value)
-
-
-class BoolParam(BaseParam):
-    type = bool
-    choices = [True, False]
-
-    def get_css_classes(self, param_name: str, value: Any) -> list[str]:
-        if isinstance(self.css_class, str):
-            return [self.css_class] if value else []
-        elif self.css_class:
-            return generate_bool_css_class(param_name, value)
-        return super().get_css_classes(param_name, value)
-
-
-class StrCSSClassParam(StrParam):
-    # this class requires choices to be set, so we enforce that in the constructor
-    def __init__(
-        self,
-        description: Optional[str] = None,
-        *,
-        required: Optional[bool] = True,
-        default: Optional[Any] = _MISSING,
-        choices: list[Any],
-    ):
-        warnings.warn(
-            "StrCSSClassParam is deprecated. Use StrParam(css_class=True) instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        super().__init__(
-            description,
-            required=required,
-            default=default,
-            choices=choices,
-            css_class=True,
-        )
-
-
-class BoolCSSClassParam(BoolParam):
-    def __init__(
-        self,
-        description: Optional[str] = None,
-        *,
-        required: Optional[bool] = True,
-        default: Optional[Any] = _MISSING,
-    ):
-        warnings.warn(
-            "BoolCSSClassParam is deprecated. Use BoolParam(css_class=True) instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        super().__init__(
-            description,
-            required=required,
-            default=default,
-            css_class=True,
-        )
-
-
-class IntParam(BaseParam):
-    type = int
-
-
-class FloatParam(BaseParam):
-    type = float
-
-
-class DecimalParam(BaseParam):
-    type = Decimal
-
-
-class DateParam(BaseParam):
-    type = datetime.date
-
-
-class DateTimeParam(BaseParam):
-    type = datetime.datetime
-
-
-class FileParam(BaseParam):
-    type = File
-
-
-class ImageParam(BaseParam):
-    type = ImageFile
-
-
-class DictParam(BaseParam):
-    type = dict
-
-
-class ListParam(BaseParam):
-    type = list
-
-
-class UUIDParam(BaseParam):
-    type = uuid.UUID
-
-
-class JSONParam(BaseParam):
-    type = (dict, list, str, int, float, bool, type(None))
+    def __str__(self) -> str:
+        return f"<{type(self).__name__} {self.name} of type {self.type_name}>"

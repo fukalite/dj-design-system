@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-import json
+import datetime
 import logging
 import re
 from collections import abc
@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 import nh3
-from django.core.exceptions import ValidationError
 from django.db.models import Model
 from django.template import Context, Template
 from django.utils.html import format_html, format_html_join
@@ -33,8 +32,7 @@ from dj_design_system.exceptions import (
     VariantNotFoundError,
 )
 from dj_design_system.gallery import GalleryConfig, Variant
-from dj_design_system.parameters.base import DictParam, JSONParam, ListParam
-from dj_design_system.parameters.model import ModelParam
+from dj_design_system.parameters.base import BaseParam, serialize_json_value
 from dj_design_system.services import canvas_renderer as canvas_renderer_service
 from dj_design_system.services import media as media_service
 from dj_design_system.services.control_params import (
@@ -66,6 +64,7 @@ __all__ = [
     "build_canvas_url",
     "resolve_component",
     "coerce_single",
+    "serialize_param_value",
     "canvas_mode_class",
     "canvas_bg_class",
     "resolve_canvas_iframe_theme",
@@ -485,11 +484,14 @@ def build_canvas_url(
     query: dict[str, Any] = {}
 
     positional_arg_names: list[str] = []
+    param_specs: dict[str, BaseParam] = {}
     try:
         target_registry = registry if registry is not None else component_registry
         info = resolve_component(spec.component_name, target_registry)
         if hasattr(info.component_class, "get_positional_args"):
             positional_arg_names = info.component_class.get_positional_args()
+        if hasattr(info.component_class, "get_params"):
+            param_specs = info.component_class.get_params()
     except Exception as exc:
         logger.debug(
             "Could not resolve component '%s' or its positional args: %s",
@@ -501,11 +503,15 @@ def build_canvas_url(
         if i < len(positional_arg_names):
             name = positional_arg_names[i]
             if name not in RESERVED_CANVAS_PARAMS and name not in extra_query:
-                query[name] = _serialise_value(value)
+                query[name] = serialize_param_value(
+                    value=value, param_spec=param_specs.get(name)
+                )
 
     for key, value in spec.params.items():
         if key not in RESERVED_CANVAS_PARAMS and key not in extra_query:
-            query[key] = _serialise_value(value)
+            query[key] = serialize_param_value(
+                value=value, param_spec=param_specs.get(key)
+            )
 
     # Core canvas control parameters take priority to avoid parameter shadowing
     query["component"] = spec.component_name
@@ -575,86 +581,38 @@ def _coerce_params(
     return tuple(positional_args), keyword_params
 
 
-def coerce_single(key: str, raw_value: Any, spec) -> object:
-    """Coerce a single value to the type declared by a parameter spec."""
-    expected_type = getattr(spec, "type", str)
-
-    if expected_type is bool:
-        if isinstance(raw_value, bool):
-            return raw_value
-        if isinstance(raw_value, str):
-            return raw_value.lower() in ("true", "1", "yes")
-        return bool(raw_value)
-
-    if expected_type is int:
-        if isinstance(raw_value, int):
-            return raw_value
-        try:
-            return int(raw_value)
-        except (ValueError, TypeError):
-            logger.warning("Failed to coerce parameter '%s' to int: %s", key, raw_value)
-            raise ValueError(f"Parameter '{key}': expected int.")
-
-    if expected_type is float:
-        if isinstance(raw_value, (int, float)):
-            return float(raw_value)
-        try:
-            return float(raw_value)
-        except (ValueError, TypeError):
-            logger.warning(
-                "Failed to coerce parameter '%s' to float: %s", key, raw_value
-            )
-            raise ValueError(f"Parameter '{key}': expected float.")
-
-    if isinstance(spec, ModelParam):
-        model = spec._resolve_model()
-        if isinstance(raw_value, model):
-            return raw_value
-        try:
-            return model.objects.get(pk=raw_value)
-        except (model.DoesNotExist, ValidationError, ValueError, TypeError) as exc:
-            logger.warning(
-                "Failed to resolve ModelParam '%s' for model %s with pk %r: %s",
-                key,
-                model.__name__,
-                raw_value,
-                exc,
-            )
-            raise ValueError(
-                f"Parameter '{key}': invalid primary key or no matching {model.__name__} found."
-            ) from exc
-
-    if isinstance(spec, (ListParam, DictParam, JSONParam)):
-        if isinstance(raw_value, (list, dict)):
-            return raw_value
-        if isinstance(raw_value, str):
-            if not raw_value.strip():
-                return [] if isinstance(spec, ListParam) else {}
-            try:
-                return json.loads(raw_value)
-            except json.JSONDecodeError:
-                raise ValueError(
-                    f"Parameter '{key}': expected valid JSON for {type(spec).__name__}."
-                )
-
-    return raw_value
+def coerce_single(key: str, raw_value: Any, spec: Any) -> object:
+    """Deserialise a single parameter value via its BaseParam descriptor."""
+    if not isinstance(spec, BaseParam):
+        raise TypeError(
+            f"Parameter '{key}': expected BaseParam descriptor, got {type(spec).__name__}."
+        )
+    try:
+        return spec.deserialize(raw_value)
+    except ValueError as exc:
+        logger.warning(
+            "Failed to deserialise parameter '%s' (%s): %s",
+            key,
+            type(spec).__name__,
+            exc,
+        )
+        raise ValueError(f"Parameter '{key}': {exc}") from exc
 
 
-def _serialise_value(value: object) -> str:
-    """Convert a parameter value to a string suitable for URL encoding."""
+def serialize_param_value(*, value: object, param_spec: Any = None) -> str:
+    """Convert a parameter value to its string wire representation for URLs."""
+    if param_spec is not None and hasattr(param_spec, "serialize"):
+        return param_spec.serialize(value)
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, Model):
         return str(value.pk)
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return value.isoformat()
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return serialize_json_value(dataclasses.asdict(value))
     if isinstance(value, (list, dict)):
-        return json.dumps(
-            value,
-            default=lambda o: (
-                dataclasses.asdict(o)
-                if dataclasses.is_dataclass(o) and not isinstance(o, type)
-                else str(o)
-            ),
-        )
+        return serialize_json_value(value)
     return str(value)
 
 

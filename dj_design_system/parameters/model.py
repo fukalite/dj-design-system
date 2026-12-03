@@ -1,7 +1,10 @@
-from typing import Any, Optional
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from django.core.exceptions import ValidationError
 
 from dj_design_system.parameters.base import (
-    _MISSING,
+    MISSING,
     BaseParam,
     generate_bool_css_class,
     generate_str_css_class,
@@ -37,7 +40,7 @@ class ModelParam(BaseParam):
     avoid collisions, e.g. ``user-active``, ``user-name-andrew``.
     """
 
-    def __init_subclass__(cls, **kwargs):
+    def __init_subclass__(cls, **kwargs: Any) -> None:
         """Validate that all subclasses define a Meta class.
 
         Concrete subclasses must have ``Meta.model`` and ``Meta.fields``.
@@ -60,19 +63,22 @@ class ModelParam(BaseParam):
 
     def __init__(
         self,
-        description: Optional[str] = None,
+        description: str | None = None,
         *,
-        required: Optional[bool] = True,
-        default: Optional[Any] = _MISSING,
-    ):
-        # ModelParam does not support ``choices``.
-        super().__init__(description=description, required=required, default=default)
+        required: bool | None = True,
+        default: Any = MISSING,
+        default_factory: Callable[[], Any] | None = None,
+        validators: Sequence[Callable[[Any], Any]] = (),
+    ) -> None:
+        super().__init__(
+            description=description,
+            required=required,
+            default=default,
+            default_factory=default_factory,
+            validators=validators,
+        )
 
-    # ------------------------------------------------------------------
-    # Model resolution
-    # ------------------------------------------------------------------
-
-    def _resolve_model(self):
+    def _resolve_model(self) -> Any:
         """Return the model class, resolving a string reference lazily."""
         if not hasattr(self, "_resolved_model"):
             model = self.__class__.Meta.model  # type: ignore[attr-defined]
@@ -89,10 +95,6 @@ class ModelParam(BaseParam):
         """Return the resolved model class so type labels name the model."""
         return self._resolve_model()
 
-    # ------------------------------------------------------------------
-    # Fields
-    # ------------------------------------------------------------------
-
     def _get_fields(self) -> list[str]:
         """Return the list of attribute names to expose in the template context."""
         fields = self.__class__.Meta.fields  # type: ignore[attr-defined]
@@ -101,28 +103,16 @@ class ModelParam(BaseParam):
             return [f.name for f in model._meta.get_fields() if f.concrete]
         return list(fields)
 
-    # ------------------------------------------------------------------
-    # CSS class config helpers
-    # ------------------------------------------------------------------
-
     @staticmethod
     def _normalise_css_entry(item: str | tuple[str, str]) -> tuple[str, str]:
-        """Normalise a CSS class config entry to an ``(attr, class_name)`` tuple.
-
-        Accepts either a bare string (attribute name used as class name) or a
-        ``(attribute, class_name)`` tuple.
-        """
+        """Normalise a CSS class config entry to an ``(attr, class_name)`` tuple."""
         if isinstance(item, tuple):
             return item
         return (item, item)
 
     @classmethod
-    def _validate_css_class_fields(cls, meta) -> None:
-        """Ensure all attributes referenced in CSS class configs are in Meta.fields.
-
-        When ``Meta.fields`` is ``"__all__"``, this check is skipped because
-        the full field list depends on the resolved model.
-        """
+    def _validate_css_class_fields(cls, meta: Any) -> None:
+        """Ensure all attributes referenced in CSS class configs are in Meta.fields."""
         fields = meta.fields
         if fields == "__all__":
             return
@@ -137,48 +127,47 @@ class ModelParam(BaseParam):
                         f"'{attr}', which is not in Meta.fields."
                     )
 
-    # ------------------------------------------------------------------
-    # Descriptor overrides
-    # ------------------------------------------------------------------
-
-    def validate(self, value):
-        """Check that *value* is an instance of the configured model."""
-        if value is None and not self.required:
-            return
+    def _validate_type(self, value: Any) -> None:
         model_class = self._resolve_model()
         if not isinstance(value, model_class):
             raise TypeError(
                 f"Expected {model_class.__name__} instance but got {type(value)}."
             )
 
-    def docstring(self) -> str:
-        """Generate a docstring using the resolved model name."""
-        model_class = self._resolve_model()
-        docstr = self.name
-        if self.required:
-            docstr += f": {model_class.__name__}"
-        else:
-            docstr += f": Optional[{model_class.__name__}]"
-        if self.default is not None:
-            docstr += f" (default: {self.default})"
-        if self.description:
-            docstr += f" - {self.description}"
-        return docstr
+    def validate(self, value: Any) -> None:
+        """Check that value is an instance of the configured model and passes validators."""
+        if value is None and not self.required:
+            return
+        self._validate_type(value)
+        self._run_validators(value)
 
-    def __str__(self):
-        model_class = self._resolve_model()
-        return f"<ModelParam {self.name} of type {model_class.__name__}>"
+    def serialize(self, value: Any) -> str:
+        """Serialise a validated model instance to its primary key string."""
+        if value is None and not self.required:
+            return ""
+        self._validate_type(value)
+        return str(value.pk)
 
-    # ------------------------------------------------------------------
-    # Component hooks
-    # ------------------------------------------------------------------
+    def deserialize(self, value: Any) -> Any:
+        """Resolve a primary key or existing instance into the configured model."""
+        if self._is_optional_blank(value):
+            return None
+        model = self._resolve_model()
+        if isinstance(value, model):
+            return value
+        try:
+            return model.objects.get(pk=value)
+        except (model.DoesNotExist, ValidationError, ValueError, TypeError) as exc:
+            raise ValueError(
+                f"invalid primary key or no matching {model.__name__} found."
+            ) from exc
+
+    def format_for_template(self, param_name: str, value: Any) -> str:
+        """Render model instances as template context variable names."""
+        return param_name
 
     def get_extra_context(self, param_name: str, value: Any) -> dict[str, Any]:
-        """Flatten model attributes into the template context.
-
-        Each attribute listed in ``Meta.fields`` is added as
-        ``{param_name}_{attribute}``.
-        """
+        """Flatten configured model attributes into the template context."""
         context: dict[str, Any] = super().get_extra_context(param_name, value)
         if value is None:
             return context
@@ -187,11 +176,7 @@ class ModelParam(BaseParam):
         return context
 
     def get_css_classes(self, param_name: str, value: Any) -> list[str]:
-        """Generate namespaced CSS classes from model attributes configured in Meta.
-
-        Delegates to shared CSS class generation logic for both boolean and string attributes,
-        adding a {param_name}- prefix for namespacing.
-        """
+        """Generate namespaced CSS classes from model attributes configured in Meta."""
         classes: list[str] = super().get_css_classes(param_name, value)
         if value is None:
             return classes

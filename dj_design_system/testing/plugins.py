@@ -1,23 +1,13 @@
-import dataclasses
-import json
 import shutil
 import urllib.parse
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from django.db import models
-
 from dj_design_system.data import ComponentInfo
 from dj_design_system.services import canvas as canvas_service
 from dj_design_system.testing.engine import AssessmentPlugin
 from dj_design_system.testing.visual import ScreenshotMismatch, compare_images
-
-
-def _json_serialise_default(obj: Any) -> Any:
-    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return dataclasses.asdict(obj)
-    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
 
 
 try:
@@ -66,18 +56,19 @@ class PlaywrightAssessmentPlugin(AssessmentPlugin):
     ) -> Any:
         kwargs = self._resolve_kwargs(component, variant)
         params: dict[str, str] = {"component": component.qualified_name}
+        comp_cls = getattr(component, "component_class", None)
+        param_specs = (
+            comp_cls.get_params()
+            if isinstance(comp_cls, type) and hasattr(comp_cls, "get_params")
+            else {}
+        )
 
         for key, value in kwargs.items():
             value = canvas_service.resolve_param_value(val=value)
             if value is not None:
-                if isinstance(value, bool):
-                    params[key] = "true" if value else "false"
-                elif isinstance(value, models.Model):
-                    params[key] = str(value.pk)
-                elif isinstance(value, (list, dict)):
-                    params[key] = json.dumps(value, default=_json_serialise_default)
-                else:
-                    params[key] = str(value)
+                params[key] = canvas_service.serialize_param_value(
+                    value=value, param_spec=param_specs.get(key)
+                )
 
         if variant and variant not in ("basic", "maximal"):
             params["_dds_variant"] = variant

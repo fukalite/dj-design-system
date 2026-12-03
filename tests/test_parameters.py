@@ -6,27 +6,32 @@ from decimal import Decimal
 import pytest
 from django.core.files import File
 from django.core.files.images import ImageFile
+from django.core.validators import EmailValidator
 
+from dj_design_system import parameters as parameters_module
 from dj_design_system.components import TagComponent
 from dj_design_system.data import ParamSpecData
-from dj_design_system.parameters.base import (
+from dj_design_system.parameters import (
+    BoolParam,
     DateParam,
     DateTimeParam,
     DecimalParam,
     DictParam,
+    FieldParam,
     FileParam,
     FloatParam,
     ImageParam,
     IntParam,
     JSONParam,
     ListParam,
+    ModelParam,
     StrParam,
     UUIDParam,
+)
+from dj_design_system.parameters.base import (
     generate_bool_css_class,
     generate_str_css_class,
 )
-from dj_design_system.parameters.field import FieldParam
-from dj_design_system.parameters.model import ModelParam
 from dj_design_system.services.gallery_context import ParamTableRowData
 
 
@@ -431,8 +436,6 @@ class TestHasBeenSet:
         assert comp.param_has_been_set("subtitle") is False
 
     def test_param_with_false_value_does_not_fall_back_to_default(self):
-        from dj_design_system.parameters.base import BoolParam
-
         class MyComponent(TagComponent):
             template_format_str = ""
             is_active = BoolParam("Active?", required=False, default=True)
@@ -576,10 +579,14 @@ class TestFieldParamValidation:
         param = self._make_param()
         param.validate(HTMLRenderable("<input>"))  # must not raise
 
+    def test_none_is_rejected_when_required(self):
+        param = self._make_param(required=True)
+        with pytest.raises(TypeError, match="HTML-renderable"):
+            param.validate(None)
+
     def test_none_is_accepted(self):
-        """None is always accepted (handles optional fields)."""
         param = self._make_param(required=False)
-        param.validate(None)  # must not raise
+        param.validate(None)
 
     def test_plain_string_is_rejected(self):
         """A plain string has no __html__ method and must be rejected."""
@@ -614,12 +621,21 @@ class TestFieldParamDocstring:
     def test_docstring_with_description(self):
         param = FieldParam("The form field")
         param.__set_name__(None, "field")
+        assert param.docstring() == "field: HTML-renderable - The form field"
+
+    def test_docstring_optional_with_description(self):
+        param = FieldParam("The form field", required=False)
+        param.__set_name__(None, "field")
         assert param.docstring() == "field: Optional[HTML-renderable] - The form field"
 
     def test_docstring_without_description(self):
         param = FieldParam()
         param.__set_name__(None, "widget")
-        assert param.docstring() == "widget: Optional[HTML-renderable]"
+        assert param.docstring() == "widget: HTML-renderable"
+
+    def test_field_param_exported_from_parameters_package(self):
+        assert parameters_module.FieldParam is FieldParam
+        assert "FieldParam" in parameters_module.__all__
 
 
 class TestFieldParamInComponent:
@@ -790,35 +806,40 @@ class TestTupleTypeParams:
         param = JSONParam("JSON data")
         param.name = "my_json"
 
-        # Valid values
         param.validate({"a": 1})
         param.validate([1, 2, 3])
         param.validate("string")
         param.validate(42)
         param.validate(3.14)
         param.validate(True)
-        param.validate(None)
 
-        # Invalid value
         with pytest.raises(
             TypeError,
-            match=r"Expected dict \| list \| str \| int \| float \| bool \| NoneType but got object",
+            match=r"Expected dict \| list \| str \| int \| float \| bool but got NoneType",
+        ):
+            param.validate(None)
+
+        with pytest.raises(
+            TypeError,
+            match=r"Expected dict \| list \| str \| int \| float \| bool but got object",
         ):
             param.validate(object())
+
+    def test_json_param_optional_accepts_none(self):
+        param = JSONParam("JSON data", required=False)
+        param.name = "my_json"
+        param.validate(None)
 
     def test_json_param_docstring(self):
         param = JSONParam("JSON data")
         param.name = "my_json"
         doc = param.docstring()
-        assert (
-            "my_json: dict | list | str | int | float | bool | NoneType - JSON data"
-            in doc
-        )
+        assert "my_json: dict | list | str | int | float | bool - JSON data" in doc
 
     def test_json_param_str(self):
         param = JSONParam("JSON data")
         param.name = "my_json"
-        assert "of type dict | list | str | int | float | bool | NoneType" in str(param)
+        assert "of type dict | list | str | int | float | bool" in str(param)
 
 
 class TestParamHtmlAttributes:
@@ -846,3 +867,342 @@ class TestParamHtmlAttributes:
         param = StrParam("Test", attr="aria-label", data_attr=True)
         attrs = param.get_html_attributes("my_param", "value")
         assert attrs == {"aria-label": "value", "data-my-param": "value"}
+
+
+class _UpperStrParam(StrParam):
+    def clean(self, value):
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
+
+
+def _reject_even_int(value: int) -> None:
+    if value % 2 == 0:
+        raise ValueError("must be odd")
+
+
+class TestBaseParamCleanHook:
+    def test_clean_runs_before_validate_on_assignment(self):
+        class UpperComponent(TagComponent):
+            template_format_str = "<span>{code}</span>"
+            code = _UpperStrParam("Code", choices=["ALPHA", "BETA"])
+
+        comp = UpperComponent(code="  alpha  ")
+        assert comp.code == "ALPHA"
+
+    def test_clean_runs_on_default_and_stores_cleaned_value(self):
+        param = _UpperStrParam("Code", default="  beta  ", choices=["ALPHA", "BETA"])
+        assert param.default == "BETA"
+
+    def test_clean_runs_on_choices_and_stores_cleaned_choices(self):
+        param = _UpperStrParam("Code", choices=["  alpha  ", "beta "])
+        assert param.choices == ["ALPHA", "BETA"]
+
+    def test_clean_passing_none_still_enforces_required(self):
+        class UpperComponent(TagComponent):
+            template_format_str = "<span>{code}</span>"
+            code = _UpperStrParam("Code", required=True)
+
+        with pytest.raises(TypeError, match="Expected str but got NoneType"):
+            UpperComponent(code=None)
+
+
+class TestBaseParamInitValidation:
+    def test_empty_choices_raises_in_init(self):
+        with pytest.raises(ValueError, match="Choices must not be empty"):
+            StrParam("Variant", choices=[])
+
+    def test_invalid_choice_type_raises_in_init(self):
+        with pytest.raises(TypeError, match="Expected str but got int"):
+            StrParam("Variant", choices=["a", 123])
+
+    def test_invalid_attr_style_raises_in_init(self):
+        with pytest.raises(ValueError, match="Invalid attr_style"):
+            StrParam("Flag", attr=True, attr_style="bool")
+
+    def test_default_and_default_factory_mutually_exclusive(self):
+        with pytest.raises(ValueError, match="Cannot specify both"):
+            ListParam("Items", required=False, default=[], default_factory=list)
+
+    def test_non_callable_default_factory_raises_type_error(self):
+        with pytest.raises(TypeError, match="Expected callable for default_factory"):
+            ListParam("Items", required=False, default_factory=[])  # type: ignore[arg-type]
+
+
+class TestBaseParamDefaultFactoryAndMutableIsolation:
+    def test_mutable_list_default_is_isolated_per_instance(self):
+        class ListComponent(TagComponent):
+            template_format_str = "<div></div>"
+            items = ListParam("Items", required=False, default=[])
+
+        first = ListComponent()
+        second = ListComponent()
+        first.items.append("a")
+
+        assert first.items == ["a"]
+        assert second.items == []
+        assert first.param_has_been_set("items") is False
+        assert ListComponent.items.default == []
+
+    def test_mutable_dict_default_is_isolated_per_instance(self):
+        class DictComponent(TagComponent):
+            template_format_str = "<div></div>"
+            config = DictParam("Config", required=False, default={"a": 1})
+
+        first = DictComponent()
+        second = DictComponent()
+        first.config["b"] = 2
+
+        assert first.config == {"a": 1, "b": 2}
+        assert second.config == {"a": 1}
+        assert first.param_has_been_set("config") is False
+
+    def test_default_factory_evaluates_lazily_and_caches_per_instance(self):
+        class UUIDComponent(TagComponent):
+            template_format_str = "<div></div>"
+            token = UUIDParam("Token", required=False, default_factory=uuid.uuid4)
+
+        first = UUIDComponent()
+        second = UUIDComponent()
+        first_token = first.token
+
+        assert isinstance(first_token, uuid.UUID)
+        assert first.token == first_token
+        assert second.token != first_token
+        assert first.param_has_been_set("token") is False
+
+    def test_explicit_assignment_overrides_default_factory(self):
+        class ListComponent(TagComponent):
+            template_format_str = "<div></div>"
+            items = ListParam("Items", required=False, default_factory=list)
+
+        comp = ListComponent(items=["explicit"])
+        assert comp.items == ["explicit"]
+        assert comp.param_has_been_set("items") is True
+
+    def test_docstring_surfaces_default_factory_name(self):
+        param = ListParam("Items", required=False, default_factory=list)
+        param.__set_name__(None, "items")
+        assert param.docstring() == "items: Optional[list] (default: list()) - Items"
+
+
+class TestBaseParamValidators:
+    def test_custom_validator_raises_value_error(self):
+        class OddComponent(TagComponent):
+            template_format_str = "<span>{n}</span>"
+            n = IntParam("Odd integer", validators=[_reject_even_int])
+
+        assert OddComponent(n=3).n == 3
+        with pytest.raises(ValueError, match="must be odd"):
+            OddComponent(n=4)
+
+    def test_django_validation_error_adapted_to_value_error(self):
+        class EmailComponent(TagComponent):
+            template_format_str = "<span>{email}</span>"
+            email = StrParam("Email", validators=[EmailValidator()])
+
+        assert EmailComponent(email="ada@example.com").email == "ada@example.com"
+        with pytest.raises(ValueError, match="Enter a valid email address"):
+            EmailComponent(email="not-an-email")
+
+    def test_validator_runs_on_default_and_choices_at_init(self):
+        with pytest.raises(ValueError, match="must be odd"):
+            IntParam("Odd", default=2, validators=[_reject_even_int])
+        with pytest.raises(ValueError, match="must be odd"):
+            IntParam("Odd", choices=[1, 2], validators=[_reject_even_int])
+
+
+class TestNumericParamBoundsAndBoolRejection:
+    def test_int_param_rejects_bool_everywhere(self):
+        param = IntParam("Count")
+        with pytest.raises(TypeError, match="Expected int but got bool"):
+            param.validate(True)
+        with pytest.raises(TypeError, match="Expected int but got bool"):
+            param.validate(False)
+        with pytest.raises(TypeError, match="Expected int but got bool"):
+            IntParam("Count", default=True)
+        with pytest.raises(TypeError, match="Expected int but got bool"):
+            IntParam("Count", choices=[1, False])
+        with pytest.raises(ValueError, match="expected int"):
+            param.deserialize(True)
+
+    def test_float_param_rejects_bool_and_int_values_but_accepts_int_bounds(self):
+        param = FloatParam("Ratio", min_value=0, max_value=1)
+        param.validate(0.0)
+        param.validate(0.5)
+        param.validate(1.0)
+        with pytest.raises(TypeError, match="Expected float but got bool"):
+            param.validate(True)
+        with pytest.raises(TypeError, match="Expected float but got int"):
+            param.validate(1)
+        with pytest.raises(ValueError, match="Expected value >= 0"):
+            param.validate(-0.1)
+        with pytest.raises(ValueError, match="Expected value <= 1"):
+            param.validate(1.1)
+        with pytest.raises(ValueError, match="expected float"):
+            param.deserialize(False)
+
+    def test_decimal_param_rejects_bool_and_float_and_normalises_int_bounds(self):
+        param = DecimalParam("Price", min_value=0, max_value=Decimal("99.99"))
+        assert param.min_value == Decimal(0)
+        param.validate(Decimal("0"))
+        param.validate(Decimal("99.99"))
+        with pytest.raises(TypeError, match="Expected Decimal but got bool"):
+            param.validate(True)
+        with pytest.raises(TypeError, match="min_value must be Decimal"):
+            DecimalParam("Price", min_value=1.5)
+        with pytest.raises(ValueError, match="Expected value >= 0"):
+            param.validate(Decimal("-0.01"))
+        with pytest.raises(ValueError, match="Expected value <= 99.99"):
+            param.validate(Decimal("100.00"))
+        with pytest.raises(ValueError, match="expected Decimal"):
+            param.deserialize(True)
+
+    def test_int_param_bounds_validated_on_values_default_and_choices(self):
+        param = IntParam("Delay", min_value=100, max_value=5000, default=500)
+        param.validate(100)
+        param.validate(5000)
+        with pytest.raises(ValueError, match="Expected value >= 100"):
+            param.validate(99)
+        with pytest.raises(ValueError, match="Expected value <= 5000"):
+            param.validate(5001)
+        with pytest.raises(ValueError, match="Expected value >= 100"):
+            IntParam("Delay", min_value=100, default=50)
+        with pytest.raises(ValueError, match="Expected value <= 500"):
+            IntParam("Delay", max_value=500, choices=[100, 600])
+
+    def test_inverted_or_invalid_numeric_bounds_raise_in_init(self):
+        with pytest.raises(ValueError, match="min_value.*must be <= max_value"):
+            IntParam("Range", min_value=10, max_value=5)
+        with pytest.raises(TypeError, match="min_value must be int"):
+            IntParam("Range", min_value=True)
+        with pytest.raises(TypeError, match="max_value must be int"):
+            IntParam("Range", max_value=1.5)
+
+
+class TestDateParamRejectsDateTime:
+    def test_date_param_accepts_date_and_rejects_datetime(self):
+        param = DateParam("Published")
+        param.validate(datetime.date(2026, 12, 2))
+        with pytest.raises(TypeError, match="Expected date but got datetime"):
+            param.validate(datetime.datetime(2026, 12, 2, 12, 0))
+        with pytest.raises(TypeError, match="Expected date but got datetime"):
+            DateParam("Published", default=datetime.datetime(2026, 12, 2, 12, 0))
+        with pytest.raises(ValueError, match="expected date"):
+            param.deserialize(datetime.datetime(2026, 12, 2, 12, 0))
+
+
+class TestParamWireSerializationAndDeserialization:
+    def test_round_trip_wire_serialization_across_standard_params(self):
+        sample_uuid = uuid.uuid4()
+        sample_date = datetime.date(2026, 12, 2)
+        sample_dt = datetime.datetime(2026, 12, 2, 14, 30, 0)
+        sample_decimal = Decimal("19.95")
+
+        assert (
+            DecimalParam().deserialize(DecimalParam().serialize(sample_decimal))
+            == sample_decimal
+        )
+        assert (
+            DateParam().deserialize(DateParam().serialize(sample_date)) == sample_date
+        )
+        assert (
+            DateTimeParam().deserialize(DateTimeParam().serialize(sample_dt))
+            == sample_dt
+        )
+        assert (
+            UUIDParam().deserialize(UUIDParam().serialize(sample_uuid)) == sample_uuid
+        )
+        assert DictParam().deserialize(DictParam().serialize({"k": 1})) == {"k": 1}
+        assert ListParam().deserialize(ListParam().serialize([1, 2])) == [1, 2]
+        assert JSONParam().deserialize(JSONParam().serialize({"ok": True})) == {
+            "ok": True
+        }
+
+    def test_optional_blank_strings_deserialize_to_none(self):
+        assert BoolParam(required=False).deserialize(" ") is None
+        assert IntParam(required=False).deserialize("   ") is None
+        assert FloatParam(required=False).deserialize("") is None
+        assert DecimalParam(required=False).deserialize(" ") is None
+        assert DateParam(required=False).deserialize("") is None
+        assert DateTimeParam(required=False).deserialize("  ") is None
+        assert UUIDParam(required=False).deserialize("") is None
+        assert DictParam(required=False).deserialize(" ") is None
+        assert ListParam(required=False).deserialize("") is None
+        assert JSONParam(required=False).deserialize("") is None
+
+    def test_json_null_wire_value_respects_required_flag(self):
+        assert DictParam(required=False).deserialize("null") is None
+        assert ListParam(required=False).deserialize("null") is None
+        assert JSONParam(required=False).deserialize("null") is None
+        with pytest.raises(ValueError, match="expected JSON object"):
+            DictParam(required=True).deserialize("null")
+        with pytest.raises(ValueError, match="expected JSON array"):
+            ListParam(required=True).deserialize("null")
+        with pytest.raises(ValueError, match="expected non-null JSON value"):
+            JSONParam(required=True).deserialize("null")
+
+    def test_invalid_wire_values_raise_value_error(self):
+        with pytest.raises(ValueError, match="expected Decimal"):
+            DecimalParam().deserialize("not-a-decimal")
+        with pytest.raises(ValueError, match="expected ISO date"):
+            DateParam().deserialize("02/12/2026")
+        with pytest.raises(ValueError, match="expected ISO datetime"):
+            DateTimeParam().deserialize("not-a-dt")
+        with pytest.raises(ValueError, match="expected valid UUID"):
+            UUIDParam().deserialize("not-a-uuid")
+        with pytest.raises(ValueError, match="expected JSON object"):
+            DictParam().deserialize("[1, 2]")
+        with pytest.raises(ValueError, match="expected JSON array"):
+            ListParam().deserialize('{"a": 1}')
+        with pytest.raises(ValueError, match="expected valid JSON"):
+            DictParam(required=True).deserialize(" ")
+        with pytest.raises(ValueError, match="expected valid JSON"):
+            ListParam(required=True).deserialize("")
+        with pytest.raises(ValueError, match="expected valid JSON"):
+            JSONParam(required=True).deserialize(" ")
+        with pytest.raises(ValueError, match="expected valid JSON"):
+            JSONParam().deserialize(object())
+
+    def test_serialize_rejects_mismatched_types_strictly(self):
+        with pytest.raises(TypeError, match="Expected date but got datetime"):
+            DateParam().serialize(datetime.datetime(2026, 12, 2, 14, 30))
+        with pytest.raises(TypeError, match="Expected int but got bool"):
+            IntParam().serialize(True)
+        with pytest.raises(TypeError, match="Expected Decimal but got float"):
+            DecimalParam().serialize(3.14)
+        with pytest.raises(TypeError, match="Expected dict but got list"):
+            DictParam().serialize([1, 2])
+        with pytest.raises(TypeError, match="Expected FakeUser instance"):
+            FakeUserParam().serialize("not-a-user")
+
+
+class TestParamTemplateFormatting:
+    def test_non_literal_params_format_as_context_variable_names(self):
+        assert DecimalParam().format_for_template("price", Decimal("9.99")) == "price"
+        assert (
+            DateParam().format_for_template("published", datetime.date(2026, 1, 1))
+            == "published"
+        )
+        assert (
+            DateTimeParam().format_for_template(
+                "created", datetime.datetime(2026, 1, 1, 9, 0)
+            )
+            == "created"
+        )
+        assert UUIDParam().format_for_template("item_id", uuid.uuid4()) == "item_id"
+        assert (
+            FileParam().format_for_template("doc", File(io.BytesIO(b"x"), name="a.txt"))
+            == "doc"
+        )
+        assert (
+            ImageParam().format_for_template(
+                "photo", ImageFile(io.BytesIO(b"x"), name="a.png")
+            )
+            == "photo"
+        )
+        assert (
+            FieldParam().format_for_template("field", HTMLRenderable("<input>"))
+            == "field"
+        )
+        assert FakeUserParam().format_for_template("user", FakeUser()) == "user"

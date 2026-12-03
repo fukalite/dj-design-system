@@ -18,7 +18,7 @@ from dj_design_system.data import (
     ParamRowData,
     ParamSpecData,
 )
-from dj_design_system.parameters.base import JSONParam, StrParam
+from dj_design_system.parameters import JSONParam, StrParam
 from dj_design_system.services.gallery_context import (
     ParamTableRowData,
     SlotTableRowData,
@@ -396,9 +396,7 @@ class TestParamRowData:
         assert spec_str.description == "Label text"
         assert spec_str.default == "Click"
         assert spec_str.required is True
-        assert (
-            "dict | list | str | int | float | bool | NoneType" in spec_json.type_name
-        )
+        assert spec_json.type_name == "dict | list | str | int | float | bool"
 
         row = ParamRowData(name="label", spec=spec_str, field="<input>")
         assert row.name == "label"
