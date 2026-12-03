@@ -8,7 +8,7 @@ from django.urls import reverse
 from dj_design_system.components import TagComponent
 from dj_design_system.data import ComponentInfo
 from dj_design_system.gallery import GalleryConfig, Variant
-from dj_design_system.parameters.base import StrParam
+from dj_design_system.parameters import StrParam
 from dj_design_system.services.canvas import (
     RESERVED_CANVAS_PARAMS,
     resolve_from_get_params,

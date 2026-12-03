@@ -1,16 +1,23 @@
 """Tests for tag_signature module that generates template tag usage examples."""
 
+import datetime
+import uuid
+from decimal import Decimal
+
 import pytest
 
 from dj_design_system.components import BlockComponent, TagComponent
-from dj_design_system.data import BLOCK_CONTENT_PLACEHOLDER
+from dj_design_system.data import BLOCK_CONTENT_PLACEHOLDER, GalleryParameter
 from dj_design_system.gallery import GalleryConfig, Variant
 from dj_design_system.parameters import (
     BoolCSSClassParam,
     BoolParam,
+    DateParam,
+    DecimalParam,
     DictParam,
     StrCSSClassParam,
     StrParam,
+    UUIDParam,
 )
 from dj_design_system.parameters.base import BaseParam
 from dj_design_system.services.tag_signature import (
@@ -976,3 +983,24 @@ class TestGenerateUsageExamples:
         }
         examples = generate_usage_examples(component_class=OptionalParamsComponent)
         assert [ex.name for ex in examples] == ["basic"]
+
+
+class TestParamTemplateFormattingHook:
+    def test_current_tag_signature_uses_format_for_template_hook(self):
+        class InvoiceComponent(TagComponent):
+            template_format_str = "<div></div>"
+            issued = DateParam("Issue date")
+            total = DecimalParam("Total")
+            reference = UUIDParam("Reference")
+
+        sig = generate_current_tag_signature(
+            InvoiceComponent,
+            {
+                "issued": datetime.date(2026, 12, 2),
+                "total": Decimal("42.50"),
+                "reference": GalleryParameter(value=uuid.uuid4(), code="invoice.ref"),
+            },
+        )
+        assert "issued=issued" in sig.minimal
+        assert "total=total" in sig.minimal
+        assert "reference=invoice.ref" in sig.minimal

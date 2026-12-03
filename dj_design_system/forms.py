@@ -1,73 +1,209 @@
 """Form factory for generating parameter forms in the design system gallery."""
 
 import ast
+import functools
 import json
+from typing import Any
 
 from django import forms
 
 from dj_design_system.components import BaseComponent, BlockComponent
 from dj_design_system.data import BLOCK_CONTENT_PLACEHOLDER
-from dj_design_system.parameters.base import (
+from dj_design_system.parameters import (
     BoolParam,
     DateParam,
     DateTimeParam,
     DecimalParam,
-    DictParam,
+    FileParam,
     FloatParam,
+    ImageParam,
     IntParam,
-    JSONParam,
-    ListParam,
+    ModelParam,
     UUIDParam,
 )
-from dj_design_system.parameters.model import ModelParam
+from dj_design_system.parameters.base import serialize_json_value
 from dj_design_system.slots import SLOT_PARAM_PREFIX
 
 
+MODEL_CHOICE_MAX_ROWS = 10
+BOOL_DROPDOWN_CHOICES: list[tuple[str, str]] = [
+    ("", "—"),
+    ("True", "True"),
+    ("False", "False"),
+]
+
+
+def _coerce_bool_choice(value: str) -> bool:
+    """Coerce a gallery boolean dropdown value string to a Python bool."""
+    return value == "True"
+
+
+def build_common_field_kwargs(*, spec: Any, name: str) -> dict[str, Any]:
+    """Build standard Django form field keyword arguments for a parameter spec."""
+    return {
+        "label": name,
+        "help_text": spec.description or "",
+        "required": False,
+        "validators": list(getattr(spec, "validators", ())),
+    }
+
+
+def _numeric_field_kwargs(*, spec: Any, name: str) -> dict[str, Any]:
+    """Build Django numeric form field kwargs including optional inclusive bounds."""
+    kwargs = build_common_field_kwargs(spec=spec, name=name)
+    if spec.min_value is not None:
+        kwargs["min_value"] = spec.min_value
+    if spec.max_value is not None:
+        kwargs["max_value"] = spec.max_value
+    return kwargs
+
+
 class StructuredParamField(forms.CharField):
-    """Field that parses JSON or Python literals into native dicts/lists."""
+    """Field that serialises structured values to JSON and parses submissions back."""
 
     empty_values = list(forms.Field.empty_values) + ["[]", "{}"]
 
-    def to_python(self, value):
+    def __init__(self, *, param_spec: Any = None, **kwargs: Any) -> None:
+        self.param_spec = param_spec
+        super().__init__(**kwargs)
+
+    def prepare_value(self, value: Any) -> Any:
+        """Render Python structured values as JSON strings for the textarea widget."""
+        if value is None or isinstance(value, str):
+            return value
+        if self.param_spec is not None and hasattr(self.param_spec, "serialize"):
+            return self.param_spec.serialize(value)
+        return serialize_json_value(value)
+
+    def to_python(self, value: Any) -> Any:
+        """Parse JSON or Python literal input and delegate to the parameter's deserialiser."""
         if self.disabled:
             return value
         if value in self.empty_values:
             return None
-        elif isinstance(value, (list, dict, int, float, bool)):
-            return value
-        value = str(value).strip()
-        try:
-            return json.loads(value)
-        except json.JSONDecodeError:
+        parsed: Any
+        if isinstance(value, (list, dict, int, float, bool)):
+            parsed = value
+        else:
+            stripped = str(value).strip()
             try:
-                return ast.literal_eval(value)
-            except (ValueError, SyntaxError) as e:
-                raise forms.ValidationError(f"Invalid JSON or Python literal: {e}")
+                parsed = json.loads(stripped)
+            except json.JSONDecodeError:
+                try:
+                    parsed = ast.literal_eval(stripped)
+                except (ValueError, SyntaxError) as exc:
+                    raise forms.ValidationError(
+                        f"Invalid JSON or Python literal: {exc}"
+                    ) from exc
+
+        if self.param_spec is not None and hasattr(self.param_spec, "deserialize"):
+            try:
+                return self.param_spec.deserialize(parsed)
+            except (ValueError, TypeError) as exc:
+                raise forms.ValidationError(str(exc)) from exc
+        return parsed
+
+
+@functools.singledispatch
+def build_field_for_param(spec: Any, name: str) -> forms.Field:
+    """Build the gallery Django form field for a parameter descriptor."""
+    common = build_common_field_kwargs(spec=spec, name=name)
+    if getattr(spec, "is_structured", False):
+        return StructuredParamField(
+            param_spec=spec,
+            widget=forms.Textarea(attrs={"rows": 3}),
+            **common,
+        )
+    if spec.choices:
+        field_choices = [(str(c), str(c)) for c in spec.choices]
+        if not spec.required:
+            field_choices = [("", "—"), *field_choices]
+        return forms.ChoiceField(choices=field_choices, **common)
+    return forms.CharField(**common)
+
+
+@build_field_for_param.register(BoolParam)
+def _build_bool_field(spec: BoolParam, name: str) -> forms.Field:
+    return forms.TypedChoiceField(
+        choices=BOOL_DROPDOWN_CHOICES,
+        coerce=_coerce_bool_choice,
+        empty_value=None,
+        **build_common_field_kwargs(spec=spec, name=name),
+    )
+
+
+@build_field_for_param.register(ModelParam)
+def _build_model_field(spec: ModelParam, name: str) -> forms.Field:
+    model = spec._resolve_model()
+    pk_list = list(
+        model.objects.order_by("-pk").values_list("pk", flat=True)[
+            :MODEL_CHOICE_MAX_ROWS
+        ]
+    )
+    queryset = model.objects.filter(pk__in=pk_list).order_by("-pk")
+    initial = queryset.first() if (spec.required and queryset.exists()) else None
+    return forms.ModelChoiceField(
+        queryset=queryset,
+        initial=initial,
+        **build_common_field_kwargs(spec=spec, name=name),
+    )
+
+
+@build_field_for_param.register(IntParam)
+def _build_int_field(spec: IntParam, name: str) -> forms.Field:
+    return forms.IntegerField(**_numeric_field_kwargs(spec=spec, name=name))
+
+
+@build_field_for_param.register(FloatParam)
+def _build_float_field(spec: FloatParam, name: str) -> forms.Field:
+    return forms.FloatField(**_numeric_field_kwargs(spec=spec, name=name))
+
+
+@build_field_for_param.register(DecimalParam)
+def _build_decimal_field(spec: DecimalParam, name: str) -> forms.Field:
+    return forms.DecimalField(**_numeric_field_kwargs(spec=spec, name=name))
+
+
+@build_field_for_param.register(DateParam)
+def _build_date_field(spec: DateParam, name: str) -> forms.Field:
+    return forms.DateField(
+        widget=forms.DateInput(attrs={"type": "date"}),
+        **build_common_field_kwargs(spec=spec, name=name),
+    )
+
+
+@build_field_for_param.register(DateTimeParam)
+def _build_datetime_field(spec: DateTimeParam, name: str) -> forms.Field:
+    return forms.DateTimeField(
+        widget=forms.DateTimeInput(attrs={"type": "datetime-local"}),
+        **build_common_field_kwargs(spec=spec, name=name),
+    )
+
+
+@build_field_for_param.register(UUIDParam)
+def _build_uuid_field(spec: UUIDParam, name: str) -> forms.Field:
+    return forms.UUIDField(**build_common_field_kwargs(spec=spec, name=name))
+
+
+@build_field_for_param.register(FileParam)
+def _build_file_field(spec: FileParam, name: str) -> forms.Field:
+    return forms.FileField(**build_common_field_kwargs(spec=spec, name=name))
+
+
+@build_field_for_param.register(ImageParam)
+def _build_image_field(spec: ImageParam, name: str) -> forms.Field:
+    return forms.ImageField(**build_common_field_kwargs(spec=spec, name=name))
 
 
 def build_component_form(component_class: type[BaseComponent]) -> type[forms.Form]:
     """Build a Django Form class from a component's parameter descriptors.
 
-    The returned class is named ``ComponentParametersForm`` and has one field
-    per parameter, mapped as follows:
-
-    - ``BoolParam`` → ``BooleanField(required=False)``
-    - ``StrParam`` with choices → ``ChoiceField``; a
-      blank option is prepended when the parameter is not required.
-    - ``StrParam`` without choices → ``CharField``
-    - ``ModelParam`` subclass → ``ModelChoiceField`` with the queryset
-      ordered by ``-pk`` and capped at 10 items.
-
-    For ``BlockComponent`` subclasses, a ``content`` textarea field is
-    prepended to allow editing the block's inner content.
-
-    All fields have ``required=False`` because validation is handled at the
-    component level, not the form level.
+    Uses ``build_field_for_param`` singledispatch for built-in parameter types
+    and honours an optional ``get_form_field(name)`` hook on custom subclasses.
     """
     params = component_class.get_params()
     fields: dict[str, forms.Field] = {}
 
-    # BlockComponent subclasses: slotted → one textarea per slot; plain → content textarea.
     if issubclass(component_class, BlockComponent):
         if component_class.has_slots():
             for slot_name, slot in component_class.get_slots().items():
@@ -94,74 +230,9 @@ def build_component_form(component_class: type[BaseComponent]) -> type[forms.For
     return type("ComponentParametersForm", (forms.Form,), fields)
 
 
-def _build_field(name: str, spec) -> forms.Field:
-    """Return the appropriate Django form field for a single parameter spec."""
-    common: dict = {
-        "label": name,
-        "help_text": spec.description or "",
-        "required": False,
-    }
-
-    # BoolParam → True/False dropdown.
-    # Check BoolParam before StrParam because it inherits from BoolParam if applicable.
-    if isinstance(spec, BoolParam):
-        return forms.TypedChoiceField(
-            choices=[("", "—"), ("True", "True"), ("False", "False")],
-            coerce=lambda v: v == "True",
-            empty_value=None,
-            **common,
-        )
-
-    # ModelParam subclasses → model select, limited to 10 most-recent rows.
-    # A sliced queryset cannot be filtered, which breaks ModelChoiceField's
-    # validation. Materialise the PK list first, then pass an unsliced queryset.
-    if isinstance(spec, ModelParam):
-        model = spec._resolve_model()
-        pk_list = list(model.objects.order_by("-pk").values_list("pk", flat=True)[:10])
-        queryset = model.objects.filter(pk__in=pk_list).order_by("-pk")
-
-        initial = None
-        if spec.required and queryset.exists():
-            initial = queryset.first()
-
-        return forms.ModelChoiceField(
-            queryset=queryset,
-            initial=initial,
-            **common,
-        )
-
-    if isinstance(spec, IntParam):
-        return forms.IntegerField(**common)
-
-    if isinstance(spec, FloatParam):
-        return forms.FloatField(**common)
-
-    if isinstance(spec, DecimalParam):
-        return forms.DecimalField(**common)
-
-    if isinstance(spec, DateParam):
-        return forms.DateField(widget=forms.DateInput(attrs={"type": "date"}), **common)
-
-    if isinstance(spec, DateTimeParam):
-        return forms.DateTimeField(
-            widget=forms.DateTimeInput(attrs={"type": "datetime-local"}), **common
-        )
-
-    if isinstance(spec, UUIDParam):
-        return forms.UUIDField(**common)
-
-    if isinstance(spec, (DictParam, ListParam, JSONParam)):
-        return StructuredParamField(
-            widget=forms.Textarea(attrs={"rows": 3}),
-            **common,
-        )
-
-    # StrParam with choices → select.
-    if spec.choices:
-        choices = [(str(c), str(c)) for c in spec.choices]
-        if not spec.required:
-            choices = [("", "—")] + choices
-        return forms.ChoiceField(choices=choices, **common)
-
-    # StrParam without choices → text input.
-    return forms.CharField(**common)
+def _build_field(name: str, spec: Any) -> forms.Field:
+    """Resolve the form field for a single parameter, honouring custom hooks first."""
+    custom_builder = getattr(spec, "get_form_field", None)
+    if callable(custom_builder):
+        return custom_builder(name)
+    return build_field_for_param(spec, name)

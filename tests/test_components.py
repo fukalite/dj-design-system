@@ -2,7 +2,7 @@ import pytest
 from django.test import override_settings
 
 from dj_design_system.components import TagComponent
-from dj_design_system.parameters.base import StrParam
+from dj_design_system.parameters import StrParam
 
 
 # ---------------------------------------------------------------------------
@@ -220,8 +220,6 @@ class TestComponentIntrospection:
         assert UndocumentedComponent().description is None
 
     def test_class_docstring_contains_class_doc_and_params(self):
-        from dj_design_system.parameters.base import StrParam
-
         class DocComponent(TagComponent):
             """My component."""
 

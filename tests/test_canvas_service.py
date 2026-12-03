@@ -1,6 +1,9 @@
 """Tests for the canvas rendering service."""
 
+import datetime
 import logging
+import uuid
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -9,8 +12,19 @@ from django.utils.safestring import SafeData, mark_safe
 
 from dj_design_system.components import TagComponent
 from dj_design_system.data import CanvasSpec, ComponentMedia
-from dj_design_system.parameters import StrParam
-from dj_design_system.parameters.base import DictParam, JSONParam, ListParam
+from dj_design_system.parameters import (
+    BoolParam,
+    DateParam,
+    DateTimeParam,
+    DecimalParam,
+    DictParam,
+    FloatParam,
+    IntParam,
+    JSONParam,
+    ListParam,
+    StrParam,
+    UUIDParam,
+)
 from dj_design_system.services import canvas as canvas_service
 from dj_design_system.services.canvas import (
     build_canvas_url,
@@ -418,37 +432,31 @@ class TestCoerceSingle:
     """Test type coercion for individual parameter values."""
 
     def test_string_passthrough(self):
-        class FakeSpec:
-            type = str
-
-        assert coerce_single("name", "hello", FakeSpec()) == "hello"
+        assert coerce_single("name", "hello", StrParam()) == "hello"
 
     def test_bool_true_variants(self):
-        class FakeSpec:
-            type = bool
-
+        spec = BoolParam()
         for value in ("true", "True", "1", "yes"):
-            assert coerce_single("flag", value, FakeSpec()) is True
+            assert coerce_single("flag", value, spec) is True
 
     def test_bool_false_variants(self):
-        class FakeSpec:
-            type = bool
-
+        spec = BoolParam()
         for value in ("false", "False", "0", "no"):
-            assert coerce_single("flag", value, FakeSpec()) is False
+            assert coerce_single("flag", value, spec) is False
 
     def test_int_coercion(self):
-        class FakeSpec:
-            type = int
-
-        assert coerce_single("count", "42", FakeSpec()) == 42
+        assert coerce_single("count", "42", IntParam()) == 42
 
     def test_int_invalid_raises(self):
+        with pytest.raises(ValueError, match="expected int"):
+            coerce_single("count", "abc", IntParam())
+
+    def test_non_base_param_spec_raises_type_error(self):
         class FakeSpec:
             type = int
 
-        with pytest.raises(ValueError, match="expected int"):
-            coerce_single("count", "abc", FakeSpec())
+        with pytest.raises(TypeError, match="expected BaseParam descriptor"):
+            coerce_single("count", "42", FakeSpec())
 
     def test_json_param_coercion(self):
         assert coerce_single("data", '{"foo": "bar"}', JSONParam()) == {"foo": "bar"}
@@ -456,8 +464,12 @@ class TestCoerceSingle:
         assert coerce_single("data", '{"a": 1}', DictParam()) == {"a": 1}
 
     def test_json_param_empty_string(self):
-        assert coerce_single("data", " ", ListParam()) == []
-        assert coerce_single("data", "", DictParam()) == {}
+        assert coerce_single("data", " ", ListParam(required=False)) is None
+        assert coerce_single("data", "", DictParam(required=False)) is None
+        with pytest.raises(ValueError, match="expected valid JSON for ListParam"):
+            coerce_single("data", " ", ListParam(required=True))
+        with pytest.raises(ValueError, match="expected valid JSON for DictParam"):
+            coerce_single("data", "", DictParam(required=True))
 
     def test_json_param_invalid(self):
         with pytest.raises(ValueError, match="expected valid JSON for ListParam"):
@@ -480,6 +492,27 @@ class TestCoerceSingle:
             ValueError, match="invalid primary key or no matching User found"
         ):
             coerce_single("user", "invalid_pk_abc", spec)
+
+    def test_bool_rejected_for_numeric_params(self):
+        with pytest.raises(ValueError, match="expected int"):
+            coerce_single("count", True, IntParam())
+        with pytest.raises(ValueError, match="expected float"):
+            coerce_single("ratio", False, FloatParam())
+        with pytest.raises(ValueError, match="expected Decimal"):
+            coerce_single("price", True, DecimalParam())
+
+    def test_decimal_date_datetime_and_uuid_round_trip(self):
+        token = uuid.uuid4()
+        assert coerce_single("price", "12.50", DecimalParam()) == Decimal("12.50")
+        assert coerce_single("day", "2026-12-02", DateParam()) == datetime.date(
+            2026, 12, 2
+        )
+        assert coerce_single(
+            "ts", "2026-12-02T14:30:00", DateTimeParam()
+        ) == datetime.datetime(2026, 12, 2, 14, 30, 0)
+        assert coerce_single("token", str(token), UUIDParam()) == token
+        with pytest.raises(ValueError, match="expected date"):
+            coerce_single("day", datetime.datetime(2026, 12, 2, 14, 30), DateParam())
 
 
 class TestBuildCanvasAssetTags:

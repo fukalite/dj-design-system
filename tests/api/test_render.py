@@ -1,12 +1,25 @@
+import datetime
 import json
+import uuid
+from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
 from django.templatetags.static import static
 from django.test import RequestFactory, override_settings
 
+from dj_design_system.api.serializers import ComponentRenderRequestSerializer
 from dj_design_system.api.views import ComponentRenderView
+from dj_design_system.components import TagComponent
 from dj_design_system.data import ComponentMedia
+from dj_design_system.gallery import GalleryConfig
+from dj_design_system.parameters import (
+    DateParam,
+    DateTimeParam,
+    DecimalParam,
+    UUIDParam,
+)
+from dj_design_system.services.registry import component_registry
 
 
 pytestmark = pytest.mark.django_db
@@ -187,3 +200,42 @@ class TestComponentRenderView:
         assert data["js"] == ["http://cdn.example.com/component.js"]
         assert data["global_css"] == ["https://fonts.googleapis.com/css2?family=Inter"]
         assert data["global_js"] == ["HTTPS://cdn.example.com/vendor.js"]
+
+    def test_render_serializer_deserialises_decimal_date_datetime_and_uuid(
+        self, register_gallery_component
+    ):
+        class TypedApiComponent(TagComponent):
+            template_format_str = "<div>{amount}</div>"
+            amount = DecimalParam("Amount")
+            issued = DateParam("Issued")
+            recorded = DateTimeParam("Recorded")
+            token = UUIDParam("Token")
+
+        register_gallery_component(
+            TypedApiComponent,
+            "typed_api",
+            GalleryConfig(),
+            app_label="demo",
+            relative_path="typed_api",
+        )
+        token = uuid.uuid4()
+        serializer = ComponentRenderRequestSerializer(
+            data={
+                "name": "demo__typed_api",
+                "params": {
+                    "amount": "19.95",
+                    "issued": "2026-12-02",
+                    "recorded": "2026-12-02T14:30:00",
+                    "token": str(token),
+                },
+            },
+            registry=component_registry,
+        )
+        assert serializer.is_valid(), serializer.errors
+        spec = serializer.to_spec()
+        assert spec.params == {
+            "amount": Decimal("19.95"),
+            "issued": datetime.date(2026, 12, 2),
+            "recorded": datetime.datetime(2026, 12, 2, 14, 30, 0),
+            "token": token,
+        }

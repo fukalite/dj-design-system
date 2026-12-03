@@ -7,7 +7,7 @@ from django.urls import reverse
 from dj_design_system.components import TagComponent
 from dj_design_system.data import ComponentInfo, GalleryParameter
 from dj_design_system.gallery import GalleryConfig, Variant
-from dj_design_system.parameters.base import StrParam
+from dj_design_system.parameters import StrParam
 from dj_design_system.services.registry import component_registry
 
 

@@ -7,7 +7,7 @@ from django.template import TemplateSyntaxError
 from dj_design_system.components import TagComponent
 from dj_design_system.data import CanvasSpec, ComponentInfo, GalleryParameter
 from dj_design_system.gallery import GalleryConfig, Variant
-from dj_design_system.parameters.base import StrParam
+from dj_design_system.parameters import StrParam
 from dj_design_system.services.canvas import (
     VariantNotFoundError,
     _compile_canvas_template,

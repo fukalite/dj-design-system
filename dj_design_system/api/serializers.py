@@ -1,3 +1,5 @@
+import dataclasses
+import enum
 import logging
 from typing import Any, Iterable
 
@@ -10,7 +12,7 @@ from dj_design_system.exceptions import (
     ComponentDoesNotExist,
     MultipleComponentsFound,
 )
-from dj_design_system.parameters.base import _get_type_name
+from dj_design_system.parameters.base import format_type_name
 from dj_design_system.services.canvas import coerce_single, resolve_component
 from dj_design_system.services.registry import ComponentRegistry
 
@@ -34,6 +36,10 @@ class ComponentListSerializer:
             return None
         if isinstance(value, Promise):
             return force_str(value)
+        if isinstance(value, enum.Enum):
+            return self.serialize_default(value.value)
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            return self.serialize_default(dataclasses.asdict(value))
         if isinstance(value, (str, int, float, bool)):
             return value
         if hasattr(value, "pk"):  # e.g., Django Model
@@ -88,14 +94,22 @@ class ComponentListSerializer:
         parameters = {}
         for param_name, spec in component_class.get_params().items():
             param_type = getattr(spec, "type", str)
+            type_label = getattr(spec, "type_name", None) or format_type_name(
+                param_type
+            )
+            default_factory = getattr(spec, "default_factory", None)
+            factory_name = (
+                getattr(default_factory, "__name__", str(default_factory))
+                if default_factory is not None
+                else None
+            )
             parameters[param_name] = {
-                "type": _get_type_name(param_type),
+                "type": type_label,
                 "required": getattr(spec, "required", True),
                 "default": self.serialize_default(getattr(spec, "default", None)),
+                "default_factory": factory_name,
                 "choices": self.serialize_choices(getattr(spec, "choices", None)),
-                "description": str(
-                    getattr(spec, "description", "")
-                ),  # Resolve lazy descriptions
+                "description": str(getattr(spec, "description", "")),
             }
 
         slots = {}
