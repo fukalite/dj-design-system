@@ -468,6 +468,14 @@ class TestDomainDataNormalisers:
         assert param_row.choices == ["primary", "secondary"]
         assert param_row["name"] == "variant"
 
+        blank_choice_row = ParamTableRowData.from_raw(
+            (
+                "icon",
+                StrParam("Icon", required=False, default="", choices=["", "arrow"]),
+            )
+        )
+        assert blank_choice_row.choices == ["''", "arrow"]
+
         slot_row = SlotTableRowData.from_raw(
             {"name": "header", "required": True, "description": "Card header"}
         )

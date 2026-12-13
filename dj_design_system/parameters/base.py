@@ -3,16 +3,39 @@ import dataclasses
 import json
 import types
 from collections.abc import Callable, Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypedDict
 
 from django.core.exceptions import ValidationError
+from django.utils.html import escape
 
 
 MISSING = object()
-VALID_ATTR_STYLES: frozenset[str] = frozenset({"string", "boolean"})
+ATTR_STYLE_STRING = "string"
+ATTR_STYLE_BOOLEAN = "boolean"
+VALID_ATTR_STYLES: frozenset[str] = frozenset({ATTR_STYLE_STRING, ATTR_STYLE_BOOLEAN})
 TRUTHY_BOOL_STRINGS: frozenset[str] = frozenset({"true", "1", "yes"})
 MUTABLE_DEFAULT_TYPES: tuple[type, ...] = (list, dict, set)
 EMPTY_CHOICES_ERROR = "Choices must not be empty"
+
+
+class BaseParamAttrKwargs(TypedDict, total=False):
+    """Shared keyword-only arguments supported by BaseParam and ModelParam."""
+
+    required: bool | None
+    default: Any
+    default_factory: Callable[[], Any] | None
+    attr: str | bool
+    data_attr: str | bool
+    attr_style: str
+    allow_empty_attr: bool
+    validators: Sequence[Callable[[Any], Any]]
+
+
+class BaseParamKwargs(BaseParamAttrKwargs, total=False):
+    """Full keyword-only arguments forwarded to BaseParam.__init__."""
+
+    choices: Sequence[Any] | None
+    css_class: str | bool
 
 
 def format_type_name(param_type: Any) -> str:
@@ -58,6 +81,19 @@ def generate_str_css_class(value: Any) -> list[str]:
     return []
 
 
+def should_omit_attr_value(
+    value: Any,
+    *,
+    allow_empty_attr: bool = False,
+) -> bool:
+    """Return True when an HTML attribute value should be omitted from markup."""
+    if value is None:
+        return True
+    if allow_empty_attr:
+        return False
+    return isinstance(value, str) and not value.strip()
+
+
 class BaseParam:
     """Descriptor defining a typed, validated component parameter.
 
@@ -75,6 +111,7 @@ class BaseParam:
     default: Any
     default_factory: Callable[[], Any] | None
     choices: list[Any] | None
+    allow_empty_attr: bool
     validators: tuple[Callable[[Any], Any], ...]
     name: str = ""
     private_name: str = ""
@@ -91,7 +128,8 @@ class BaseParam:
         css_class: str | bool = False,
         attr: str | bool = False,
         data_attr: str | bool = False,
-        attr_style: str = "string",
+        attr_style: str = ATTR_STYLE_STRING,
+        allow_empty_attr: bool = False,
         validators: Sequence[Callable[[Any], Any]] = (),
     ) -> None:
         if attr_style not in VALID_ATTR_STYLES:
@@ -112,6 +150,7 @@ class BaseParam:
         self.attr = attr
         self.data_attr = data_attr
         self.attr_style = attr_style
+        self.allow_empty_attr = bool(allow_empty_attr)
         self.validators = tuple(validators)
         self.default_factory = default_factory
         self.choices = None
@@ -162,12 +201,16 @@ class BaseParam:
             except ValidationError as exc:
                 raise ValueError("; ".join(exc.messages)) from exc
 
+    def _validate_value(self, value: Any) -> None:
+        """Hook for subclass-specific invariants checked after type validation."""
+
     def validate(self, value: Any) -> None:
-        """Validate value type, allowed choices, and configured validators."""
+        """Validate value type, domain invariants, allowed choices, and validators."""
         if value is None and not self.required:
             return
 
         self._validate_type(value)
+        self._validate_value(value)
         if self.choices is not None and not self.choices:
             raise ValueError(EMPTY_CHOICES_ERROR)
         if self.choices and value not in self.choices:
@@ -227,6 +270,8 @@ class BaseParam:
 
     def get_html_attributes(self, param_name: str, value: Any) -> dict[str, Any]:
         """Return HTML attributes derived from the parameter value."""
+        if should_omit_attr_value(value, allow_empty_attr=self.allow_empty_attr):
+            return {}
         attrs: dict[str, Any] = {}
         if self.attr:
             attr_name = (
@@ -243,6 +288,30 @@ class BaseParam:
             )
             attrs[f"data-{attr_name}"] = value
         return attrs
+
+    def format_html_attributes(self, param_name: str, value: Any) -> str:
+        """Format derived HTML attributes as an escaped attribute string."""
+        if value is None:
+            return ""
+        attr_dict = self.get_html_attributes(param_name, value)
+        if not attr_dict:
+            return ""
+        attr_strs: list[str] = []
+        for attr_name, attr_value in attr_dict.items():
+            if should_omit_attr_value(
+                attr_value,
+                allow_empty_attr=self.allow_empty_attr,
+            ):
+                continue
+            if isinstance(attr_value, bool):
+                if self.attr_style == ATTR_STYLE_BOOLEAN:
+                    if attr_value:
+                        attr_strs.append(escape(attr_name))
+                else:
+                    attr_strs.append(f'{escape(attr_name)}="{str(attr_value).lower()}"')
+            else:
+                attr_strs.append(f'{escape(attr_name)}="{escape(str(attr_value))}"')
+        return " ".join(attr_strs)
 
     def has_been_set(self, obj: Any) -> bool:
         """Return True if the parameter has been explicitly set on the component instance."""

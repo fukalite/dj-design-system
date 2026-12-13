@@ -40,6 +40,13 @@ def _get_field(raw: Any, key: str, default: Any = None) -> Any:
     return getattr(raw, key, default)
 
 
+def _format_choice_display(choice: Any) -> str:
+    """Format a choice value for gallery documentation badges, quoting blank strings."""
+    if isinstance(choice, str) and not choice.strip():
+        return repr(choice)
+    return str(choice)
+
+
 @dataclass(frozen=True)
 class ParamTableRowData:
     """Normalized parameter metadata row for ``ParamsTable``."""
@@ -87,7 +94,9 @@ class ParamTableRowData:
         required = bool(raw_required)
         has_default = raw_default is not None
         choices = (
-            [str(choice) for choice in raw_choices] if raw_choices is not None else []
+            [_format_choice_display(choice) for choice in raw_choices]
+            if raw_choices is not None
+            else []
         )
         return cls(
             name=str(raw_name) if raw_name is not None else "",

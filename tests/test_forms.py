@@ -423,3 +423,36 @@ class TestWave1FormFieldProtocol:
         assert config_field.to_python('{"k": 1}') == {"k": 1}
         with pytest.raises(forms.ValidationError, match="expected JSON object"):
             config_field.to_python("[1, 2]")
+
+    def test_str_param_forwards_strip_and_empty_value_to_char_field(self):
+        class StrOptionsComponent(TagComponent):
+            template_format_str = "<div></div>"
+            raw = StrParam("Raw", required=False, strip=False)
+            nullable = StrParam("Nullable", required=False, empty_value=None)
+            choice = StrParam("Choice", required=False, choices=["a", "b"])
+
+        form_cls = build_component_form(StrOptionsComponent)
+        raw_field = form_cls.base_fields["raw"]
+        nullable_field = form_cls.base_fields["nullable"]
+        choice_field = form_cls.base_fields["choice"]
+
+        assert isinstance(raw_field, forms.CharField)
+        assert raw_field.strip is False
+        assert raw_field.clean("  padded  ") == "  padded  "
+
+        assert isinstance(nullable_field, forms.CharField)
+        assert nullable_field.strip is True
+        assert nullable_field.empty_value is None
+        assert nullable_field.clean("   ") is None
+
+        assert isinstance(choice_field, forms.ChoiceField)
+
+    def test_optional_choice_field_deduplicates_explicit_blank_choice(self):
+        class BlankChoiceComponent(TagComponent):
+            template_format_str = "<div></div>"
+            icon = StrParam("Icon", required=False, default="", choices=["", "copy"])
+
+        form_cls = build_component_form(BlankChoiceComponent)
+        field = form_cls.base_fields["icon"]
+        assert isinstance(field, forms.ChoiceField)
+        assert list(field.choices) == [("", "—"), ("copy", "copy")]

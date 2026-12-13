@@ -19,6 +19,7 @@ from dj_design_system.parameters import (
     ImageParam,
     IntParam,
     ModelParam,
+    StrParam,
     UUIDParam,
 )
 from dj_design_system.parameters.base import serialize_json_value
@@ -26,8 +27,9 @@ from dj_design_system.slots import SLOT_PARAM_PREFIX
 
 
 MODEL_CHOICE_MAX_ROWS = 10
+EMPTY_CHOICE_OPTION: tuple[str, str] = ("", "—")
 BOOL_DROPDOWN_CHOICES: list[tuple[str, str]] = [
-    ("", "—"),
+    EMPTY_CHOICE_OPTION,
     ("True", "True"),
     ("False", "False"),
 ]
@@ -104,6 +106,17 @@ class StructuredParamField(forms.CharField):
         return parsed
 
 
+def _build_choice_field(*, spec: Any, common: dict[str, Any]) -> forms.ChoiceField:
+    """Build a Django ChoiceField for a parameter declaring explicit choices."""
+    field_choices = [
+        EMPTY_CHOICE_OPTION if str(choice) == "" else (str(choice), str(choice))
+        for choice in spec.choices
+    ]
+    if not spec.required and not any(value == "" for value, _ in field_choices):
+        field_choices = [EMPTY_CHOICE_OPTION, *field_choices]
+    return forms.ChoiceField(choices=field_choices, **common)
+
+
 @functools.singledispatch
 def build_field_for_param(spec: Any, name: str) -> forms.Field:
     """Build the gallery Django form field for a parameter descriptor."""
@@ -115,11 +128,20 @@ def build_field_for_param(spec: Any, name: str) -> forms.Field:
             **common,
         )
     if spec.choices:
-        field_choices = [(str(c), str(c)) for c in spec.choices]
-        if not spec.required:
-            field_choices = [("", "—"), *field_choices]
-        return forms.ChoiceField(choices=field_choices, **common)
+        return _build_choice_field(spec=spec, common=common)
     return forms.CharField(**common)
+
+
+@build_field_for_param.register(StrParam)
+def _build_str_field(spec: StrParam, name: str) -> forms.Field:
+    common = build_common_field_kwargs(spec=spec, name=name)
+    if spec.choices:
+        return _build_choice_field(spec=spec, common=common)
+    return forms.CharField(
+        strip=spec.strip,
+        empty_value=spec.empty_value,
+        **common,
+    )
 
 
 @build_field_for_param.register(BoolParam)

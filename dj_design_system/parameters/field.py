@@ -29,13 +29,6 @@ class FieldParam(BaseParam):
                 f"got {type(value).__name__}."
             )
 
-    def validate(self, value: Any) -> None:
-        """Raise TypeError if value is None when required or lacks ``__html__``."""
-        if value is None and not self.required:
-            return
-        self._validate_type(value)
-        self._run_validators(value)
-
     def format_for_template(self, param_name: str, value: Any) -> str:
         """Render HTML-renderable objects as template context variable names."""
         return param_name
