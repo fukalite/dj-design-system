@@ -183,6 +183,39 @@ class TestExplicitNone:
         component = PaginationComponent(page=page(50, 1), page_kwarg="")
         assert component.page_url(2) == "?page=2"
 
+    def test_params_store_none_so_setting_applies_the_default(self):
+        # Params keep an explicit None (and StrParam turns "" into its
+        # empty_value), so the default comes from setting(), not the param.
+        component = PaginationComponent(
+            page=page(50, 1), page_kwarg=None, on_each_side=None, on_ends=None
+        )
+        assert (component.page_kwarg, component.on_each_side, component.on_ends) == (
+            None,
+            None,
+            None,
+        )
+        assert PaginationComponent(page=page(50, 1), page_kwarg="").page_kwarg == ""
+        assert component.setting("page_kwarg") == "page"
+        assert component.setting("on_each_side") == 2
+        assert component.setting("on_ends") == 1
+
+    def test_tag_with_explicit_none_uses_the_defaults(self):
+        html = Template(
+            "{% load design_components %}"
+            "{% dds_navigation__pagination p page_kwarg=None on_each_side=None "
+            "on_ends=None %}"
+        ).render(Context({"p": page(500, 25)}))
+        assert 'href="?page=24"' in html
+        assert "None" not in html
+        assert html.count("…") == 2
+
+    def test_tag_with_a_missing_page_kwarg_variable_uses_page(self):
+        html = Template(
+            "{% load design_components %}"
+            "{% dds_navigation__pagination p page_kwarg=missing %}"
+        ).render(Context({"p": page(50, 2)}))
+        assert 'href="?page=3"' in html
+
 
 class TestItems:
     def test_items_are_frozen_dataclasses(self):
