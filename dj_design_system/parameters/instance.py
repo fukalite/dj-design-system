@@ -95,3 +95,16 @@ class InstanceParam(BaseParam):
     def format_for_template(self, param_name: str, value: Any) -> str:
         """Render the value as a template context variable name."""
         return param_name
+
+
+def instance_param_names(component_class: Any) -> set[str]:
+    """Return the names of a component's ``InstanceParam`` parameters.
+
+    These values are live Python objects. They cannot travel in a canvas URL
+    or a sandbox form, so the gallery takes them from the variant instead.
+    """
+    return {
+        name
+        for name, spec in component_class.get_params().items()
+        if isinstance(spec, InstanceParam)
+    }

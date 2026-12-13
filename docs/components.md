@@ -310,7 +310,7 @@ class PaginationComponent(TagComponent):
 - A wrong type raises `TypeError` naming the expected and actual types.
 - The usual options work too, such as `validators`, and `default_factory` for an object built per component.
 - The object has no string form, so the REST API and canvas URLs cannot build it, and template snippets show it as a context variable (`page=page`).
-- The gallery sandbox cannot build these objects from a form field, so give example values with `GalleryParameter` in the component's gallery config.
+- The gallery cannot build these objects from a URL or a form field. Give example values in the component's gallery variants (a `GalleryParameter` whose `value` is a callable works well, and `code` sets what the usage snippet shows). Canvases then take the value from the variant, and the sandbox shows the parameter as read-only.
 
 ## Meta Options
 
