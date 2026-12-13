@@ -81,6 +81,6 @@ class AdminPaginationComponent(PaginationComponent):
 
     def get_context(self) -> dict[str, Any]:
         context = super().get_context()
-        multi_page = self.current_page.paginator.num_pages > 1
+        multi_page = self.page.paginator.num_pages > 1
         context["show_links"] = bool(self.show_links) and multi_page
         return context
