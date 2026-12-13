@@ -1,13 +1,24 @@
 """Tests for the component parameter form factory."""
 
+from dataclasses import dataclass
+from decimal import Decimal
+
 import pytest
 from django import forms
+from django.core.validators import MinLengthValidator
 
 from dj_design_system.components import TagComponent
-from dj_design_system.forms import build_component_form
+from dj_design_system.forms import build_common_field_kwargs, build_component_form
 from dj_design_system.parameters import (
     BoolCSSClassParam,
     BoolParam,
+    DecimalParam,
+    DictParam,
+    FileParam,
+    FloatParam,
+    ImageParam,
+    IntParam,
+    ListParam,
     StrCSSClassParam,
     StrParam,
 )
@@ -340,3 +351,75 @@ class TestBlockComponentContentField:
         """Regular TagComponent forms should not include a content field."""
         FormClass = build_component_form(_StrParamComponent)
         assert "content" not in FormClass.base_fields
+
+
+class _CustomSliderParam(StrParam):
+    def get_form_field(self, name: str) -> forms.Field:
+        return forms.SlugField(**build_common_field_kwargs(spec=self, name=name))
+
+
+class TestWave1FormFieldProtocol:
+    def test_numeric_bounds_forwarded_to_form_fields(self):
+        class BoundedComponent(TagComponent):
+            template_format_str = "<div></div>"
+            count = IntParam("Count", min_value=0, max_value=10, required=False)
+            ratio = FloatParam("Ratio", min_value=0, max_value=1.0, required=False)
+            price = DecimalParam(
+                "Price", min_value=0, max_value=Decimal("99.99"), required=False
+            )
+
+        form_cls = build_component_form(BoundedComponent)
+        assert form_cls.base_fields["count"].min_value == 0
+        assert form_cls.base_fields["count"].max_value == 10
+        assert form_cls.base_fields["ratio"].min_value == 0
+        assert form_cls.base_fields["ratio"].max_value == 1.0
+        assert form_cls.base_fields["price"].min_value == Decimal(0)
+        assert form_cls.base_fields["price"].max_value == Decimal("99.99")
+
+    def test_file_and_image_params_map_to_upload_fields(self):
+        class UploadComponent(TagComponent):
+            template_format_str = "<div></div>"
+            document = FileParam("Document", required=False)
+            avatar = ImageParam("Avatar", required=False)
+
+        form_cls = build_component_form(UploadComponent)
+        assert isinstance(form_cls.base_fields["document"], forms.FileField)
+        assert isinstance(form_cls.base_fields["avatar"], forms.ImageField)
+
+    def test_validators_forwarded_to_form_field(self):
+        validator = MinLengthValidator(3)
+
+        class ValidatedComponent(TagComponent):
+            template_format_str = "<div></div>"
+            code = StrParam("Code", required=False, validators=[validator])
+
+        form_cls = build_component_form(ValidatedComponent)
+        assert validator in form_cls.base_fields["code"].validators
+
+    def test_custom_param_get_form_field_override_is_used(self):
+        class CustomFieldComponent(TagComponent):
+            template_format_str = "<div></div>"
+            slug = _CustomSliderParam("Slug", required=False)
+
+        form_cls = build_component_form(CustomFieldComponent)
+        assert isinstance(form_cls.base_fields["slug"], forms.SlugField)
+
+    def test_structured_param_field_prepare_value_and_deserialize(self):
+        @dataclass(frozen=True)
+        class Entry:
+            title: str
+
+        class StructuredComponent(TagComponent):
+            template_format_str = "<div></div>"
+            config = DictParam("Config", required=False)
+            entries = ListParam("Entries", required=False)
+
+        form_cls = build_component_form(StructuredComponent)
+        entries_field = form_cls.base_fields["entries"]
+        prepared = entries_field.prepare_value([Entry(title="Alpha")])
+        assert prepared == '[{"title": "Alpha"}]'
+
+        config_field = form_cls.base_fields["config"]
+        assert config_field.to_python('{"k": 1}') == {"k": 1}
+        with pytest.raises(forms.ValidationError, match="expected JSON object"):
+            config_field.to_python("[1, 2]")

@@ -4,25 +4,38 @@ from dj_design_system.parameters.base import BaseParam
 
 
 class FieldParam(BaseParam):
-    """
-    Accepts a pre-rendered Django BoundField (or any HTML-renderable object).
+    """Parameter accepting a pre-rendered Django BoundField or HTML-renderable object.
 
-    Duck-typed: the value must expose an ``__html__`` method so it can be safely
-    embedded in HTML output.  Mutually exclusive with the ``field_*`` attribute
-    params and ``autocomplete_url`` — see ``SearchFieldComponent.validate_params``.
+    The value must expose an ``__html__`` method so it can be embedded safely
+    in HTML output.
     """
 
     type = object
 
-    def validate(self, value: Any) -> None:
-        """Raise TypeError if value is not HTML-renderable."""
-        if value is not None and not hasattr(value, "__html__"):
+    @property
+    def type_name(self) -> str:
+        """Return the descriptive type label for HTML-renderable objects."""
+        return "HTML-renderable"
+
+    def _validate_type(self, value: Any) -> None:
+        if value is None:
             raise TypeError(
-                f"'field' must be an HTML-renderable object (with __html__), "
+                f"Expected {self.type_name} object (with __html__), got NoneType."
+            )
+        if not hasattr(value, "__html__"):
+            param_label = self.name or "field"
+            raise TypeError(
+                f"'{param_label}' must be an HTML-renderable object (with __html__), "
                 f"got {type(value).__name__}."
             )
 
-    def docstring(self) -> str:
-        name = self.name
-        desc = " - " + self.description if self.description else ""
-        return f"{name}: Optional[HTML-renderable]{desc}"
+    def validate(self, value: Any) -> None:
+        """Raise TypeError if value is None when required or lacks ``__html__``."""
+        if value is None and not self.required:
+            return
+        self._validate_type(value)
+        self._run_validators(value)
+
+    def format_for_template(self, param_name: str, value: Any) -> str:
+        """Render HTML-renderable objects as template context variable names."""
+        return param_name

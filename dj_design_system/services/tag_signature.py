@@ -103,16 +103,23 @@ def _generate_example_value(
     return param_spec.default if param_spec.default is not None else None
 
 
-def _format_param_for_tag(*, param_name: str, value: Any) -> str:
+def _format_param_for_tag(
+    *, param_name: str, value: Any, param_spec: Any = None
+) -> str:
     """Format a parameter and value for template tag syntax."""
-    return f"{param_name}={_format_positional_arg(param_name=param_name, value=value)}"
+    formatted_val = _format_positional_arg(
+        param_name=param_name, value=value, param_spec=param_spec
+    )
+    return f"{param_name}={formatted_val}"
 
 
-def _format_positional_arg(*, param_name: str, value: Any) -> str:
+def _format_positional_arg(
+    *, param_name: str, value: Any, param_spec: Any = None
+) -> str:
     """Format a positional argument value (without parameter name).
 
-    Model instances can't be written literally in a template, so they are
-    shown as a context variable named after the parameter.
+    Delegates to ``param_spec.format_for_template()`` when available so
+    non-literal Python objects render as template context variable names.
     """
     from dj_design_system.data import GalleryParameter
 
@@ -121,14 +128,16 @@ def _format_positional_arg(*, param_name: str, value: Any) -> str:
             return value.code
         value = value.value
 
+    if param_spec is not None and hasattr(param_spec, "format_for_template"):
+        return param_spec.format_for_template(param_name, value)
+
     if isinstance(value, bool):
         return str(value)
-    elif isinstance(value, str):
+    if isinstance(value, str):
         return f'"{value}"'
-    elif isinstance(value, Model):
+    if isinstance(value, Model):
         return param_name
-    else:
-        return str(value)
+    return str(value)
 
 
 def _split_tag_params(params_str: str) -> list[str]:
@@ -371,19 +380,22 @@ def generate_current_tag_signature(
     component_name = (
         tag_name or get_meta_name(component_class) or derive_name(component_class)
     )
+    params = component_class.get_params()
     positional_args = component_class.get_positional_args()
     is_block = issubclass(component_class, BlockComponent)
     is_slotted = is_block and cast(type[BlockComponent], component_class).has_slots()
     block_class = cast(type[BlockComponent], component_class) if is_block else None
 
     positional = [
-        _format_positional_arg(param_name=name, value=kwargs[name])
+        _format_positional_arg(
+            param_name=name, value=kwargs[name], param_spec=params.get(name)
+        )
         for name in positional_args
         if name in kwargs
     ]
 
     keyword = [
-        _format_param_for_tag(param_name=name, value=value)
+        _format_param_for_tag(param_name=name, value=value, param_spec=params.get(name))
         for name, value in kwargs.items()
         if name not in positional_args
         and not name.startswith(SLOT_PARAM_PREFIX)
@@ -514,7 +526,11 @@ def _build_minimal_positional_values(
         if arg_name in overrides:
             value = overrides[arg_name]
             minimal_positional.append(
-                _format_positional_arg(param_name=arg_name, value=value)
+                _format_positional_arg(
+                    param_name=arg_name,
+                    value=value,
+                    param_spec=params.get(arg_name),
+                )
             )
             minimal_positional_values.append(_unwrap_example(value))
             continue
@@ -528,7 +544,9 @@ def _build_minimal_positional_values(
                 if isinstance(spec, StrParam):
                     str_index += 1
                 minimal_positional.append(
-                    _format_positional_arg(param_name=arg_name, value=value)
+                    _format_positional_arg(
+                        param_name=arg_name, value=value, param_spec=spec
+                    )
                 )
                 minimal_positional_values.append(_unwrap_example(value))
     return minimal_positional, minimal_positional_values, str_index
@@ -548,7 +566,11 @@ def _build_maximal_positional_values(
         if arg_name in overrides:
             value = overrides[arg_name]
             maximal_positional.append(
-                _format_positional_arg(param_name=arg_name, value=value)
+                _format_positional_arg(
+                    param_name=arg_name,
+                    value=value,
+                    param_spec=params.get(arg_name),
+                )
             )
             maximal_positional_values.append(_unwrap_example(value))
             continue
@@ -562,7 +584,9 @@ def _build_maximal_positional_values(
                 str_index += 1
             if value is not None:
                 maximal_positional.append(
-                    _format_positional_arg(param_name=arg_name, value=value)
+                    _format_positional_arg(
+                        param_name=arg_name, value=value, param_spec=spec
+                    )
                 )
                 maximal_positional_values.append(_unwrap_example(value))
     return maximal_positional, maximal_positional_values, str_index
@@ -582,7 +606,11 @@ def _build_defaults_positional_values(
         if arg_name in overrides:
             value = overrides[arg_name]
             defaults_positional.append(
-                _format_positional_arg(param_name=arg_name, value=value)
+                _format_positional_arg(
+                    param_name=arg_name,
+                    value=value,
+                    param_spec=params.get(arg_name),
+                )
             )
             defaults_positional_values.append(_unwrap_example(value))
             continue
@@ -592,7 +620,9 @@ def _build_defaults_positional_values(
             if spec.default is not None and spec.default != "":
                 value = spec.default
                 defaults_positional.append(
-                    _format_positional_arg(param_name=arg_name, value=value)
+                    _format_positional_arg(
+                        param_name=arg_name, value=value, param_spec=spec
+                    )
                 )
                 defaults_positional_values.append(_unwrap_example(value))
             elif spec.required:
@@ -603,7 +633,9 @@ def _build_defaults_positional_values(
                     str_index += 1
                 if value is not None:
                     defaults_positional.append(
-                        _format_positional_arg(param_name=arg_name, value=value)
+                        _format_positional_arg(
+                            param_name=arg_name, value=value, param_spec=spec
+                        )
                     )
                     defaults_positional_values.append(_unwrap_example(value))
     return defaults_positional, defaults_positional_values, str_index
@@ -622,16 +654,16 @@ def _build_maximal_keyword_values(
     maximal_keyword_values = {}
     str_index = start_str_index
 
-    # First apply overrides to ensure they appear
     for param_name, value in overrides.items():
         if param_name in positional_args:
             continue
         maximal_keyword.append(
-            _format_param_for_tag(param_name=param_name, value=value)
+            _format_param_for_tag(
+                param_name=param_name, value=value, param_spec=params.get(param_name)
+            )
         )
         maximal_keyword_values[param_name] = _unwrap_example(value)
 
-    # Build mutually exclusive exclusion set based on overrides and positional args
     excluded_params: set[str] = set()
     if mutually_exclusive:
         for a, b in mutually_exclusive:
@@ -640,7 +672,6 @@ def _build_maximal_keyword_values(
             elif b in maximal_keyword_values or b in positional_args:
                 excluded_params.add(a)
 
-    # Then generate defaults for remaining params
     for param_name, spec in params.items():
         if (
             param_name in positional_args
@@ -656,7 +687,9 @@ def _build_maximal_keyword_values(
             str_index += 1
         if value is not None:
             maximal_keyword.append(
-                _format_param_for_tag(param_name=param_name, value=value)
+                _format_param_for_tag(
+                    param_name=param_name, value=value, param_spec=spec
+                )
             )
             maximal_keyword_values[param_name] = _unwrap_example(value)
 
@@ -687,7 +720,9 @@ def _build_defaults_keyword_values(
         if param_name in positional_args:
             continue
         defaults_keyword.append(
-            _format_param_for_tag(param_name=param_name, value=value)
+            _format_param_for_tag(
+                param_name=param_name, value=value, param_spec=params.get(param_name)
+            )
         )
         defaults_keyword_values[param_name] = _unwrap_example(value)
 
@@ -719,7 +754,9 @@ def _build_defaults_keyword_values(
 
         if value is not None:
             defaults_keyword.append(
-                _format_param_for_tag(param_name=param_name, value=value)
+                _format_param_for_tag(
+                    param_name=param_name, value=value, param_spec=spec
+                )
             )
             defaults_keyword_values[param_name] = _unwrap_example(value)
 
@@ -811,7 +848,13 @@ def _build_example_signature(
         for arg_name in positional_args:
             if arg_name in merged_kwargs:
                 val = merged_kwargs[arg_name]
-                pos_fmt.append(_format_positional_arg(param_name=arg_name, value=val))
+                pos_fmt.append(
+                    _format_positional_arg(
+                        param_name=arg_name,
+                        value=val,
+                        param_spec=params.get(arg_name),
+                    )
+                )
                 pos_vals.append(_unwrap_example(val))
 
         kw_fmt: list[str] = []
@@ -819,7 +862,13 @@ def _build_example_signature(
         for param_name, val in merged_kwargs.items():
             if param_name in positional_args:
                 continue
-            kw_fmt.append(_format_param_for_tag(param_name=param_name, value=val))
+            kw_fmt.append(
+                _format_param_for_tag(
+                    param_name=param_name,
+                    value=val,
+                    param_spec=params.get(param_name),
+                )
+            )
             kw_vals[param_name] = _unwrap_example(val)
 
         code = _build_sig_raw(
@@ -929,7 +978,13 @@ def _build_example_signature(
         for param_name, value in base_kwargs.items():
             if param_name in positional_args:
                 continue
-            kw_fmt.append(_format_param_for_tag(param_name=param_name, value=value))
+            kw_fmt.append(
+                _format_param_for_tag(
+                    param_name=param_name,
+                    value=value,
+                    param_spec=params.get(param_name),
+                )
+            )
             kw_vals[param_name] = _unwrap_example(value)
 
         for param_name, param_spec in params.items():
@@ -943,7 +998,11 @@ def _build_example_signature(
                     min_str_index += 1
                 if value is not None:
                     kw_fmt.append(
-                        _format_param_for_tag(param_name=param_name, value=value)
+                        _format_param_for_tag(
+                            param_name=param_name,
+                            value=value,
+                            param_spec=param_spec,
+                        )
                     )
                     kw_vals[param_name] = _unwrap_example(value)
 

@@ -12,7 +12,7 @@ from django.urls import reverse
 from dj_design_system.components import BlockComponent
 from dj_design_system.data import ParamRowData
 from dj_design_system.forms import build_component_form
-from dj_design_system.parameters.base import JSONParam, StrParam
+from dj_design_system.parameters import JSONParam, StrParam
 from dj_design_system.services.gallery_context import build_param_rows
 from dj_design_system.services.navigation import (
     build_breadcrumbs,
@@ -865,7 +865,7 @@ class TestGalleryComponentFormIntegration:
         """build_param_rows should handle parameter specs with tuple type definitions without raising AttributeError."""
         from dj_design_system.components import BlockComponent
         from dj_design_system.forms import build_component_form
-        from dj_design_system.parameters.base import JSONParam
+        from dj_design_system.parameters import JSONParam
         from dj_design_system.services.gallery_context import (
             build_param_rows as _build_param_rows,
         )
@@ -879,10 +879,7 @@ class TestGalleryComponentFormIntegration:
         rows = _build_param_rows(form, params, TupleParamComponent)
 
         data_row = next(r for r in rows if r["name"] == "data")
-        assert (
-            "dict | list | str | int | float | bool | NoneType"
-            in data_row["spec"].type_name
-        )
+        assert data_row["spec"].type_name == "dict | list | str | int | float | bool"
 
     def test_page_renders_with_valid_get_param(self, client):
         """A component page should return 200 when valid param data is supplied via GET."""

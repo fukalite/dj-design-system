@@ -1,3 +1,5 @@
+import datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -357,3 +359,27 @@ def test_playwright_assessment_plugin_serialises_model_pk_and_callables(
     plugin.run_assessment(mock_comp, "basic", "light")
     basic_url = mock_page.goto.call_args[0][0]
     assert f"person={user.pk}" in basic_url
+
+
+def test_playwright_assessment_plugin_delegates_to_param_serialize(mocker):
+    class _TypedAssessmentComponent(components.TagComponent):
+        published = parameters.DateParam("Published")
+        price = parameters.DecimalParam("Price")
+
+    mock_page = mocker.Mock()
+    plugin = VisualRegressionPlugin(
+        page=mock_page, base_url="http://localhost:8000", enable_diff=False
+    )
+
+    mock_comp = mocker.Mock()
+    mock_comp.qualified_name = "test_app__typed"
+    mock_comp.component_class = _TypedAssessmentComponent
+    mock_comp.gallery_basic_kwargs = {
+        "published": datetime.date(2026, 12, 2),
+        "price": Decimal("19.95"),
+    }
+
+    plugin.run_assessment(mock_comp, "basic", "light")
+    url = mock_page.goto.call_args[0][0]
+    assert "published=2026-12-02" in url
+    assert "price=19.95" in url

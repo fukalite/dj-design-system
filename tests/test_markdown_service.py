@@ -60,7 +60,7 @@ class TestRenderMarkdownService:
         from dj_design_system.components import TagComponent
         from dj_design_system.data import ComponentInfo, NavNode
         from dj_design_system.gallery import GalleryConfig
-        from dj_design_system.parameters.base import StrParam
+        from dj_design_system.parameters import StrParam
         from dj_design_system.services.registry import component_registry
         from dj_design_system.types import NodeType
         from dj_design_system.views.component import render_component_node
