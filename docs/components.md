@@ -283,6 +283,30 @@ class ProfileCardComponent(TagComponent):
     user = UserParam("The user.")
 ```
 
+### InstanceParam
+
+`InstanceParam` accepts an instance of a class you name. Use it for components built on Django objects that are not model instances, such as a `Page`, a `Form` or a `BoundField`. Unlike `ModelParam`, it does not flatten attributes into the context: the template gets the object itself.
+
+```python
+from django.core.paginator import Page
+
+from dj_design_system.components import TagComponent
+from dj_design_system.parameters import InstanceParam
+
+
+class PaginationComponent(TagComponent):
+    page = InstanceParam(Page, "The page to paginate.")
+    form = InstanceParam("django.forms.BaseForm", required=False)
+    amount = InstanceParam((int, "decimal.Decimal"), required=False)
+```
+
+- The first argument is a class, a dotted import path (resolved the first time it is needed), or a tuple of either.
+- Subclasses are accepted, as with `isinstance`.
+- A wrong type raises `TypeError` naming the expected and actual types.
+- The usual options work too, such as `validators`, and `default_factory` for an object built per component.
+- The object has no string form, so the REST API and canvas URLs cannot build it, and template snippets show it as a context variable (`page=page`).
+- The gallery sandbox cannot build these objects from a form field, so give example values with `GalleryParameter` in the component's gallery config.
+
 ## Meta Options
 
 Components support an inner `Meta` class for configuration:

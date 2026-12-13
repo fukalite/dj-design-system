@@ -64,6 +64,7 @@ def test_parameter_package_exports():
         "UUIDParam",
         "JSONParam",
         "FieldParam",
+        "InstanceParam",
         "ModelParam",
         "UserParam",
     ]
