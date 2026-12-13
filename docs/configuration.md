@@ -261,6 +261,7 @@ Run `python manage.py check --tag dj_design_system` to validate configuration pr
 | `E001`–`E003` | Error | Invalid `include_apps` / `exclude_apps` types or overlapping entries. |
 | `E004`–`E006` | Error | Invalid prefix syntax (`^[a-z][a-z0-9_]*$`, no `__`), reserved whole-app `"dds"` prefix, or duplicate effective app prefix across installed apps. |
 | `E007` | Error | A `dj_design_system.contrib` app is installed without an app it requires (see [Contrib apps](contrib.md)). |
+| `E008` | Error | `dj_design_system.contrib.django_admin` comes after `django.contrib.admin` in `INSTALLED_APPS`. |
 | `E009` | Error | `settings.DJ_DESIGN_SYSTEM` has an invalid type or fails schema validation. |
 | `E010` | Error | `AppConfig.design_system` is set to a non-`AppSettings` value. |
 | `E011` | Error | `apps["dj_design_system"]` attempts to override `prefix`, `flatten`, or `short_names`. |
