@@ -61,6 +61,7 @@ nav:
       - Registry: registry.md
       - REST API: rest-api.md
       - Integration Testing: testing.md
+      - Contrib Apps: contrib.md
   - API Reference:
       - api/index.md
       - Configuration & Settings: api/settings.md
