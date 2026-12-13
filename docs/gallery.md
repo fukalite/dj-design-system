@@ -470,6 +470,34 @@ config = GalleryConfig(
 )
 ```
 
+### Live objects (`InstanceParam`)
+
+Values for an [`InstanceParam`](components.md#instanceparam), such as a Django `Page`, cannot travel in a canvas URL or be typed into a sandbox field. Give them in the variants instead, ideally as a `GalleryParameter` whose `value` is a callable and whose `code` is what the usage snippet should show:
+
+```python
+from django.core.paginator import Paginator
+
+from dj_design_system.data import GalleryParameter
+
+config = GalleryConfig(
+    variants=[
+        Variant(
+            name="basic",
+            kwargs={
+                "page": GalleryParameter(
+                    value=lambda: Paginator(range(50), 10).page(2),
+                    code="page_obj",
+                ),
+            },
+        ),
+    ]
+)
+```
+
+- Canvases take the value from the variant they render, so the URL leaves the parameter out.
+- The sandbox shows the parameter as a read-only field ("Set by the gallery variant."). Editing other fields keeps the variant's object, and the usage snippet still includes it (`page_obj`).
+- With no variant selected, the sandbox uses the object from the `maximal` example.
+
 ---
 
 ## Filling Slots in Variants

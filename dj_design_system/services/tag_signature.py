@@ -21,6 +21,7 @@ from dj_design_system.parameters import (
     StrParam,
     URLParam,
 )
+from dj_design_system.parameters.instance import instance_param_names
 from dj_design_system.parameters.model import ModelParam
 from dj_design_system.services import config as config_service
 from dj_design_system.services.component import derive_name, get_meta_name
@@ -927,7 +928,13 @@ def _build_example_signature(
             component_name=canvas_name,
             params={**kw_vals, **slot_params},
             positional_args=tuple(pos_vals),
-            variant=variant.name if variant.canvas_template or variant.theme else None,
+            variant=(
+                variant.name
+                if variant.canvas_template
+                or variant.theme
+                or instance_param_names(component_class)
+                else None
+            ),
         )
         return code, code_html, spec
 

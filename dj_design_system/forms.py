@@ -22,6 +22,7 @@ from dj_design_system.parameters import (
     FileParam,
     FloatParam,
     ImageParam,
+    InstanceParam,
     IntegerChoicesParam,
     IntParam,
     ModelParam,
@@ -266,6 +267,14 @@ def _build_bool_field(spec: BoolParam, name: str) -> forms.Field:
         empty_value=None,
         **build_common_field_kwargs(spec=spec, name=name),
     )
+
+
+@build_field_for_param.register(InstanceParam)
+def _build_instance_field(spec: InstanceParam, name: str) -> forms.Field:
+    common = build_common_field_kwargs(spec=spec, name=name)
+    common["help_text"] = f"{common['help_text']} Set by the gallery variant.".strip()
+    common["validators"] = []
+    return forms.CharField(disabled=True, **common)
 
 
 @build_field_for_param.register(ModelParam)
