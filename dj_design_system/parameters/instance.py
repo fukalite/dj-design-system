@@ -30,6 +30,10 @@ class InstanceParam(BaseParam):
         form = InstanceParam("django.forms.BaseForm")
         value = InstanceParam((int, "decimal.Decimal"))
 
+    To drop in a rendered form field as is, use ``FieldParam``. Use
+    ``InstanceParam(BoundField)`` when the component needs the field's parts,
+    such as its label, errors and help text.
+
     Subclasses of the given class are accepted, as with ``isinstance``.
     The object is passed to the template as is. It has no string wire form,
     so ``deserialize`` only passes instances through.

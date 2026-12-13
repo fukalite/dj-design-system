@@ -290,6 +290,8 @@ class ProfileCardComponent(TagComponent):
 
 `InstanceParam` accepts an instance of a class you name. Use it for components built on Django objects that are not model instances, such as a `Page`, a `Form` or a `BoundField`. Unlike `ModelParam`, it does not flatten attributes into the context: the template gets the object itself.
 
+To drop in a rendered form field as is, use `FieldParam`. Use `InstanceParam(BoundField)` when the component needs the field's parts, such as its label, errors and help text.
+
 ```python
 from django.core.paginator import Page
 
