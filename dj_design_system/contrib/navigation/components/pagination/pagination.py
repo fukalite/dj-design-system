@@ -1,7 +1,7 @@
 """Pagination links for a Django ``Page``."""
 
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 
 from django.core.paginator import Page
 from django.http import QueryDict
@@ -48,7 +48,7 @@ class PaginationComponent(components.TagComponent):
         "Query parameters to keep in every link, usually request.GET.",
         required=False,
     )
-    page_param = parameters.StrParam(
+    page_kwarg = parameters.StrParam(
         "Name of the query parameter that holds the page number.",
         required=False,
         default="page",
@@ -78,11 +78,6 @@ class PaginationComponent(components.TagComponent):
     class Meta:
         positional_args = ["page"]
 
-    @property
-    def current_page(self) -> Page:
-        """The ``page`` parameter, typed for the methods below."""
-        return cast(Page, self.page)
-
     def setting(self, name: str) -> Any:
         """Return parameter ``name``, falling back to its default when unset.
 
@@ -96,18 +91,18 @@ class PaginationComponent(components.TagComponent):
 
     def page_url(self, number: int) -> str:
         """Return the query string link for page ``number``."""
-        page_param = str(self.setting("page_param"))
+        page_kwarg = str(self.setting("page_kwarg"))
         if isinstance(self.query, QueryDict):
             query = self.query.copy()
-            query[page_param] = str(number)
+            query[page_kwarg] = str(number)
             return f"?{query.urlencode()}"
         query_dict: dict[str, Any] = dict(self.query or {})
-        query_dict[page_param] = number
+        query_dict[page_kwarg] = number
         return f"?{urlencode(query_dict, doseq=True)}"
 
     def get_items(self) -> list[PaginationItem]:
         """Return one entry per page link or ellipsis, in order."""
-        page = self.current_page
+        page = self.page
         items: list[PaginationItem] = []
         for number in page.paginator.get_elided_page_range(
             page.number,
@@ -129,7 +124,7 @@ class PaginationComponent(components.TagComponent):
 
     def get_context(self) -> dict[str, Any]:
         context = super().get_context()
-        page = self.current_page
+        page = self.page
         context["label"] = self.label or gettext("Pagination")
         context["is_hidden"] = bool(
             self.hide_single_page and page.paginator.num_pages <= 1

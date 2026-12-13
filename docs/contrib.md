@@ -54,7 +54,7 @@ Previous, next and numbered links for a Django `Page`, with ellipses for long ra
 | ------------------ | -------------- | ------------------------------------------------------------- |
 | `page`             | required       | The `Page` to paginate (positional)                           |
 | `query`            | `None`         | `QueryDict` or `dict` of parameters to keep in every link     |
-| `page_param`       | `"page"`       | Name of the page-number query parameter                       |
+| `page_kwarg`       | `"page"`       | Name of the page-number query parameter                       |
 | `on_each_side`     | `2`            | Links either side of the current page                         |
 | `on_ends`          | `1`            | Links at the start and end of the range                       |
 | `hide_single_page` | `True`         | Render nothing when there is only one page                    |

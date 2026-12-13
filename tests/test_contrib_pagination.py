@@ -83,8 +83,8 @@ class TestQueryString:
         ).render()
         assert 'href="?q=x&amp;tag=a&amp;tag=b&amp;page=3"' in html
 
-    def test_custom_page_param(self):
-        html = PaginationComponent(page=page(50, 2), page_param="p").render()
+    def test_custom_page_kwarg(self):
+        html = PaginationComponent(page=page(50, 2), page_kwarg="p").render()
         assert 'href="?p=3"' in html
 
 
@@ -173,14 +173,14 @@ class TestGallery:
 class TestExplicitNone:
     def test_none_falls_back_to_the_defaults(self):
         component = PaginationComponent(
-            page=page(500, 25), page_param=None, on_each_side=None, on_ends=None
+            page=page(500, 25), page_kwarg=None, on_each_side=None, on_ends=None
         )
         assert component.page_url(3) == "?page=3"
         numbers = [item.number for item in component.get_items()]
         assert numbers == [1, None, 23, 24, 25, 26, 27, None, 50]
 
-    def test_empty_page_param_falls_back_to_page(self):
-        component = PaginationComponent(page=page(50, 1), page_param="")
+    def test_empty_page_kwarg_falls_back_to_page(self):
+        component = PaginationComponent(page=page(50, 1), page_kwarg="")
         assert component.page_url(2) == "?page=2"
 
 
