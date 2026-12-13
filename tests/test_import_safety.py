@@ -45,5 +45,5 @@ def test_importing_user_param_does_not_evaluate_django_settings() -> None:
 
 def test_user_param_resolves_auth_user_model_lazily() -> None:
     param = UserParam("The acting user.")
-    assert param._resolve_model() is get_user_model()
+    assert param.resolve_model() is get_user_model()
     assert callable(UserParam.Meta.model)

@@ -126,40 +126,61 @@ class CardComponent(BlockComponent):
 
 Only whitespace and comments are allowed between adjacent `{% slot %}` tags. Any non-whitespace text outside a slot tag raises a `TemplateSyntaxError` at parse time.
 
-Parameters are declared as class attributes using descriptor classes from `dj_design_system.parameters`.
+Parameters are declared as class attributes using descriptor classes from `dj_design_system.parameters` (see the [Parameters API Reference](api/parameters.md) for the full catalogue).
 
-| Type                | Description                                                               |
-| ------------------- | ------------------------------------------------------------------------- |
-| `StrParam`          | A string parameter                                                        |
-| `BoolParam`         | A boolean parameter                                                       |
-
-
-| `ModelParam`        | A parameter that accepts a Django model instance and exposes its fields   |
-| `UserParam`         | A pre-configured `ModelParam` for the project's `AUTH_USER_MODEL`         |
+Parameters validate strictly by default at Python assignment time. Exact-type descriptors reject subtype traps (`bool` in `IntParam`, `datetime` in `DateParam`, `str`/`bytes` in `SequenceParam`) and unparsed wire strings; broader or coercing behaviour is opted into explicitly via the descriptor class (`JSONObjectParam`, `SequenceParam`, `IterableParam`, `TextChoicesParam`, `IntegerChoicesParam`) or explicit keyword arguments (`allow_blank=True`, `allow_empty_attr=True`, `allow_relative=True`).
 
 ```python
+from dj_design_system.parameters import (
+    BoolParam,
+    IntParam,
+    StrParam,
+    URLParam,
+)
+
+
 class MyComponent(TagComponent):
     label = StrParam("Display text.")
+    href = URLParam("Link target.", allow_relative=True, required=False, default="")
     size = StrParam(
         "Size.", default="medium", choices=["small", "medium", "large"], css_class=True
     )
+    count = IntParam("Item count.", min_value=0, required=False, default=0)
     highlighted = BoolParam(required=False, default=False, css_class=True)
 ```
 
 ### Parameter Options
 
-- `description` (first positional arg): Human-readable description
-- `required` (default: `True`): Whether the parameter must be provided
-- `default` (default: `None`): Default value when not provided
-- `choices` (default: `None`): List of allowed values
-- `css_class` (default: `False`): Inject the parameter's value as a CSS class when truthy. Use a string to inject a fixed class name when the parameter is truthy.
-- `attr` (default: `False`): Map this parameter to an HTML attribute. Use a string for a custom attribute name, or `True` to use the parameter name (kebab-cased). Mapped attributes are exposed in the `{attrs}` context variable.
-- `data_attr` (default: `False`): Map this parameter to a `data-*` HTML attribute. Use a string for a custom suffix, or `True` to use the parameter name (kebab-cased). Mapped attributes are exposed in the `{attrs}` context variable.
-- `attr_style` (default: `"string"`): Determines how boolean attribute values are rendered. Set to `"boolean"` for standalone boolean attributes (e.g., `disabled`), or `"string"` for string representations (e.g., `aria-expanded="false"`).
+- `description` (first positional arg): Human-readable description.
+- `required` (default `True`): Whether a non-`None` value is required.
+- `default` / `default_factory`: Static fallback value (mutable `list`, `dict`, and `set` defaults are shallow-copied per instance) or a zero-argument callable evaluated lazily per instance.
+- `choices`: Allowed values; validated at class definition time.
+- `validators`: Sequence of callables (including Django validators; `ValidationError` is adapted to `ValueError`).
+- `css_class` (default `False`): Emit a CSS class when truthy (`True` derives from the value or parameter name; a string emits a fixed class).
+- `attr` / `data_attr` (default `False`): Map the value into `{attrs}` and `{param}_attr` (`True` kebab-cases the parameter name; a string sets the attribute name or `data-` suffix).
+- `attr_style` (default `"string"`): Render boolean attributes as `"true"`/`"false"` (`"string"`) or standalone HTML attributes (`"boolean"`, e.g. `disabled`).
+- `allow_empty_attr` (default `False`): By default, `None` and blank strings omit the HTML attribute while preserving `0` and `False`. Set `allow_empty_attr=True` when an explicit empty attribute (such as `alt=""`) is required.
+
+`StrParam` trims surrounding whitespace by default (`strip=True`), rejects blank strings when required (`allow_blank` defaults to `not required`), and normalises empty optional strings to `empty_value` (default `""`). Set `strip=False` on whitespace-sensitive content such as source code or HTML snippets.
+
+### Choosing Collection and QuerySet Parameters
+
+Pick the narrowest descriptor that matches what your component needs:
+
+- Use `ListParam(item_type=...)` when callers must pass a concrete `list` (with optional `min_items`, `max_items`, and `item_coercer`).
+- Use `SequenceParam(item_type=...)` when any ordered, indexable container (`list`, `tuple`, Wagtail `StreamValue`) is acceptable and you want to keep the caller's container type.
+- Use `IterableParam(item_type=...)` when callers may pass generators, sets, `dict.values()`, or model iterables (`QuerySet`, `list[Article]`, `tuple[Article, ...]`). `IterableParam` materialises incoming iterables to a `list` in `clean()` so repeated template iteration never exhausts an iterator.
+- Use `QuerySetParam(Model)` (or `QuerySetParam("app_label.Model")`) when the component genuinely depends on a Django `QuerySet` bound to that model (for instance, calling `.count()`, `.order_by()`, `.select_related()`, or rendering a multi-select model picker in the gallery sandbox). If the template only loops over model instances, prefer `IterableParam(item_type=Model)` so callers can pass either a `QuerySet` or a pre-evaluated `list[Model]` in tests and views without hitting the database.
+
+### Dataclasses, Enums, and Django Choices
+
+- `DataclassParam(MyDataclass)` requires a `MyDataclass` instance in Python and handles JSON wire serialisation and recursive reconstruction (nested dataclasses, `Optional`, `list`, `tuple`, `dict`, and custom `from_dict()` classmethods) across the gallery canvas, sandbox form, and REST API.
+- `EnumParam(MyEnum)` requires a `MyEnum` member in Python and emits `.value` in HTML attributes, CSS classes, and wire URLs.
+- `TextChoicesParam(MyTextChoices)` and `IntegerChoicesParam(MyIntegerChoices)` accept either an enum member or the raw Django model-field primitive (`str` / non-bool `int`), coercing valid primitives into the `Choices` member so `.label` stays available in templates and sandbox dropdowns display human-readable labels.
 
 ### Custom Parameters and Multiple Types
 
-You can create custom parameter types by subclassing `BaseParam`. You can support multiple Python types by setting `type` to a tuple or `UnionType` (`|`):
+Subclass `BaseParam` (or `BaseCollectionParam` / `BaseNumericParam`) to define custom parameter descriptors. Support multiple Python types by setting `type` to a tuple or union (`|`):
 
 ```python
 from dj_design_system.parameters import BaseParam
@@ -180,18 +201,20 @@ from dj_design_system.parameters import ModelParam
 class ProfileParam(ModelParam):
     class Meta:
         model = "myapp.Profile"  # or the model class directly
-        fields = ["display_name", "email", "is_verified"]
+        fields = ["display_name", "email", "is_verified", "role"]
         bool_css_classes = [("is_verified", "verified")]
         str_css_classes = ["role"]
+        bool_data_attrs = [("is_verified", "verified")]
+        str_data_attrs = ["role"]
 ```
 
 #### Meta Options
 
-- **`model`** (required): The Django model class, or a string in `"app_label.ModelName"` format (resolved lazily via the app registry).
-- **`fields`** (required): A list of attribute names to expose, or `"__all__"` for all concrete model fields. See the [security note on `__all__`](#security-fields-all) below.
-- **`bool_css_classes`** (optional): A list of attribute names (or `(attr, class_name)` tuples) that generate a CSS class when truthy.
-- **`str_css_classes`** (optional): A list of attribute names (or `(attr, class_name)` tuples) whose string values generate a CSS class.
-- **`abstract = True`**: Marks an intermediate base class that does not need `model`/`fields`.
+- `model` (required): Django model class or `"app_label.ModelName"` string resolved lazily via the app registry.
+- `fields` (required): Explicit list of attribute names to expose, or `"__all__"` for all concrete model fields (see the [security note on `__all__`](#security-fields-all) below).
+- `bool_css_classes` / `str_css_classes` (optional): Field names or `(field, class_name)` tuples generating `{param_name}-`-prefixed CSS classes.
+- `bool_data_attrs` / `str_data_attrs` (optional): Field names or `(field, attr_name)` tuples emitting unprefixed `data-<attr-name>` attributes formatted with the parameter's `attr_style` and `allow_empty_attr` settings.
+- `abstract = True`: Marks an intermediate base class that does not define `model`/`fields`.
 
 #### Template Context
 
@@ -233,7 +256,7 @@ Each entry in `bool_css_classes` and `str_css_classes` can be:
 - A **string** — the attribute name is also used as the CSS class name.
 - A **tuple** `(attribute, class_name)` — the attribute is read from the model, and `class_name` is used in the generated CSS class.
 
-All CSS class config entries **must reference attributes that are listed in `Meta.fields`**. This is validated at class definition time for explicit field lists, and at runtime for `"__all__"`.
+All CSS class and data-attribute config entries **must reference attributes that are listed in `Meta.fields`**. This is validated at class definition time for explicit field lists, and at runtime for `"__all__"`.
 
 #### Security: `Meta.fields` and `__all__` {#security-fields-all}
 
@@ -242,7 +265,7 @@ All CSS class config entries **must reference attributes that are listed in `Met
 > When `"__all__"` is used:
 >
 > - All concrete model fields are exposed in the template context as `{param_name}_{field_name}`.
-> - CSS class field validation is deferred to runtime rather than being caught at class definition time.
+> - CSS class and data-attribute field validation is deferred to runtime rather than being caught at class definition time.
 > - New fields added to the model in future migrations will be automatically exposed without explicit review.
 >
 > **Always use an explicit field list** unless you have reviewed all current and likely future fields on the model and are confident none are sensitive.

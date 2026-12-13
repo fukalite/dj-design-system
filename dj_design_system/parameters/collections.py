@@ -1,6 +1,6 @@
 """Structured collection and JSON parameter descriptors."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, ClassVar, Unpack
 
 from dj_design_system.parameters.base import (
@@ -17,6 +17,7 @@ from dj_design_system.parameters.dataclass import (
 
 
 EXCLUDED_SEQUENCE_TYPES: tuple[type, ...] = (str, bytes, bytearray, memoryview)
+EXCLUDED_ITERABLE_TYPES: tuple[type, ...] = (*EXCLUDED_SEQUENCE_TYPES, Mapping)
 TEMPLATE_LITERAL_TYPES: tuple[type, ...] = (str, int, float, bool)
 
 
@@ -132,6 +133,36 @@ class JSONObjectParam(DictParam):
         return parsed
 
 
+class MappingParam(BaseParam):
+    """Parameter accepting strict collections.abc.Mapping values."""
+
+    type = Mapping
+    is_structured: ClassVar[bool] = True
+
+    def serialize(self, value: Any) -> str:
+        """Serialise a validated mapping to a JSON object string."""
+        if value is None and not self.required:
+            return ""
+        self._validate_type(value)
+        return serialize_json_value(dict(value))
+
+    def deserialize(self, value: Any) -> Any:
+        """Parse a JSON object string or accept an existing mapping."""
+        if self._is_optional_blank(value):
+            return None
+        if isinstance(value, Mapping):
+            return value
+        param_type_name = type(self).__name__
+        if isinstance(value, str):
+            parsed = parse_json_wire_value(value=value, param_type_name=param_type_name)
+            if parsed is None and not self.required:
+                return None
+            if not isinstance(parsed, dict):
+                raise ValueError(f"expected JSON object for {param_type_name}.")
+            return parsed
+        raise ValueError(f"expected JSON object for {param_type_name}.")
+
+
 class BaseCollectionParam(BaseParam):
     """Abstract base for typed, bounded collection parameters."""
 
@@ -239,20 +270,27 @@ class BaseCollectionParam(BaseParam):
             )
         return reconstructed
 
+    def _is_wire_collection(self, value: Any) -> bool:
+        """Return True when value is an accepted non-string wire collection."""
+        return isinstance(value, Sequence) and not isinstance(
+            value, EXCLUDED_SEQUENCE_TYPES
+        )
+
     def serialize(self, value: Any) -> str:
         """Serialise a validated collection to a JSON array string."""
         if value is None and not self.required:
             return ""
         self._validate_type(value)
-        self._validate_item_types(value)
-        return serialize_json_value(list(value))
+        items = list(value)
+        self._validate_item_types(items)
+        return serialize_json_value(items)
 
     def deserialize(self, value: Any) -> Any:
-        """Parse a JSON array string or sequence and reconstruct typed elements."""
+        """Parse a JSON array string or collection and reconstruct typed elements."""
         if self._is_optional_blank(value):
             return None
         param_type_name = type(self).__name__
-        raw_items: Sequence[Any]
+        raw_items: Iterable[Any]
         if isinstance(value, str):
             parsed = parse_json_wire_value(value=value, param_type_name=param_type_name)
             if parsed is None and not self.required:
@@ -260,9 +298,7 @@ class BaseCollectionParam(BaseParam):
             if not isinstance(parsed, list):
                 raise ValueError(f"expected JSON array for {param_type_name}.")
             raw_items = parsed
-        elif isinstance(value, Sequence) and not isinstance(
-            value, EXCLUDED_SEQUENCE_TYPES
-        ):
+        elif self._is_wire_collection(value):
             raw_items = value
         else:
             raise ValueError(f"expected JSON array for {param_type_name}.")
@@ -300,6 +336,33 @@ class SequenceParam(BaseCollectionParam):
                 f"but got {type(value).__name__}."
             )
         super()._validate_type(value)
+
+
+class IterableParam(BaseCollectionParam):
+    """Permissive collection parameter materialising iterables (excluding str/bytes/Mapping) to list."""
+
+    type = Iterable
+
+    def clean(self, value: Any) -> Any:
+        """Materialise non-string/non-mapping iterables into a list for safe repeated iteration."""
+        if value is None or isinstance(value, EXCLUDED_ITERABLE_TYPES):
+            return value
+        if isinstance(value, Iterable):
+            return list(value)
+        return value
+
+    def _validate_type(self, value: Any) -> None:
+        if isinstance(value, EXCLUDED_ITERABLE_TYPES):
+            raise TypeError(
+                f"Expected {self.type_name} (excluding str/bytes/Mapping) "
+                f"but got {type(value).__name__}."
+            )
+        super()._validate_type(value)
+
+    def _is_wire_collection(self, value: Any) -> bool:
+        return isinstance(value, Iterable) and not isinstance(
+            value, EXCLUDED_ITERABLE_TYPES
+        )
 
 
 class JSONParam(BaseParam):

@@ -4,6 +4,7 @@ import logging
 from typing import Any, Iterable
 
 from django.core.serializers.json import DjangoJSONEncoder
+from django.db.models import QuerySet
 from django.utils.encoding import force_str
 from django.utils.functional import Promise
 
@@ -42,6 +43,10 @@ class ComponentListSerializer:
             return self.serialize_default(dataclasses.asdict(value))
         if isinstance(value, (str, int, float, bool)):
             return value
+        if isinstance(value, QuerySet):
+            return [
+                self.serialize_default(pk) for pk in value.values_list("pk", flat=True)
+            ]
         if hasattr(value, "pk"):  # e.g., Django Model
             return getattr(value, "pk")
         if callable(value):
