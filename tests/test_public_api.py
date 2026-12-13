@@ -3,6 +3,7 @@
 import pytest
 
 import dj_design_system
+from dj_design_system import parameters
 
 
 def test_top_level_exports():
@@ -31,3 +32,33 @@ def test_top_level_exports():
 def test_unknown_top_level_attribute_raises_attribute_error():
     with pytest.raises(AttributeError):
         getattr(dj_design_system, "DefinitelyNotAnExport")
+
+
+def test_parameter_package_exports():
+    expected_parameters = [
+        "BaseParam",
+        "BaseNumericParam",
+        "BaseCollectionParam",
+        "StrParam",
+        "BoolParam",
+        "IntParam",
+        "FloatParam",
+        "DecimalParam",
+        "DateParam",
+        "DateTimeParam",
+        "FileParam",
+        "ImageParam",
+        "DictParam",
+        "JSONObjectParam",
+        "ListParam",
+        "SequenceParam",
+        "DataclassParam",
+        "UUIDParam",
+        "JSONParam",
+        "FieldParam",
+        "ModelParam",
+        "UserParam",
+    ]
+    for name in expected_parameters:
+        assert hasattr(parameters, name)
+        assert name in parameters.__all__

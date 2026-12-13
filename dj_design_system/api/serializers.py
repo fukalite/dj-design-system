@@ -12,7 +12,7 @@ from dj_design_system.exceptions import (
     ComponentDoesNotExist,
     MultipleComponentsFound,
 )
-from dj_design_system.parameters.base import format_type_name
+from dj_design_system.parameters.base import format_type_name, is_dataclass_instance
 from dj_design_system.services.canvas import coerce_single, resolve_component
 from dj_design_system.services.registry import ComponentRegistry
 
@@ -38,7 +38,7 @@ class ComponentListSerializer:
             return force_str(value)
         if isinstance(value, enum.Enum):
             return self.serialize_default(value.value)
-        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        if is_dataclass_instance(value):
             return self.serialize_default(dataclasses.asdict(value))
         if isinstance(value, (str, int, float, bool)):
             return value

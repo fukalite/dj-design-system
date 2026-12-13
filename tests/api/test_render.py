@@ -1,6 +1,7 @@
 import datetime
 import json
 import uuid
+from dataclasses import dataclass
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -8,15 +9,22 @@ import pytest
 from django.templatetags.static import static
 from django.test import RequestFactory, override_settings
 
-from dj_design_system.api.serializers import ComponentRenderRequestSerializer
+from dj_design_system.api.serializers import (
+    ComponentListSerializer,
+    ComponentRenderRequestSerializer,
+)
 from dj_design_system.api.views import ComponentRenderView
 from dj_design_system.components import TagComponent
 from dj_design_system.data import ComponentMedia
 from dj_design_system.gallery import GalleryConfig
 from dj_design_system.parameters import (
+    DataclassParam,
     DateParam,
     DateTimeParam,
     DecimalParam,
+    JSONObjectParam,
+    ListParam,
+    SequenceParam,
     UUIDParam,
 )
 from dj_design_system.services.registry import component_registry
@@ -239,3 +247,52 @@ class TestComponentRenderView:
             "recorded": datetime.datetime(2026, 12, 2, 14, 30, 0),
             "token": token,
         }
+
+    def test_api_serializers_support_dataclass_sequence_and_json_object(
+        self, register_gallery_component
+    ):
+        @dataclass(frozen=True)
+        class MenuItem:
+            label: str
+            url: str = "/"
+
+        class StructuredApiComponent(TagComponent):
+            template_format_str = "<div>{lead.label}</div>"
+            lead = DataclassParam(
+                MenuItem,
+                "Lead item",
+                default=MenuItem(label="Home"),
+            )
+            items = SequenceParam("Items", item_type=MenuItem)
+            tags = ListParam("Tags", item_type=str, required=False)
+            config = JSONObjectParam("Config", required=False)
+
+        info = register_gallery_component(
+            StructuredApiComponent,
+            "structured_api",
+            GalleryConfig(),
+            app_label="demo",
+            relative_path="structured_api",
+        )
+        list_payload = ComponentListSerializer([info]).data[0]["parameters"]
+        assert list_payload["lead"]["type"] == "MenuItem"
+        assert list_payload["lead"]["default"] == {"label": "Home", "url": "/"}
+        assert list_payload["items"]["type"] == "Sequence[MenuItem]"
+        assert list_payload["tags"]["type"] == "list[str]"
+
+        serializer = ComponentRenderRequestSerializer(
+            data={
+                "name": "demo__structured_api",
+                "params": {
+                    "lead": {"label": "About", "url": "/about"},
+                    "items": [{"label": "Docs", "url": "/docs"}],
+                    "config": '{"theme": "dark"}',
+                },
+            },
+            registry=component_registry,
+        )
+        assert serializer.is_valid(), serializer.errors
+        spec = serializer.to_spec()
+        assert spec.params["lead"] == MenuItem(label="About", url="/about")
+        assert spec.params["items"] == [MenuItem(label="Docs", url="/docs")]
+        assert spec.params["config"] == {"theme": "dark"}

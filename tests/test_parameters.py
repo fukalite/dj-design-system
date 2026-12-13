@@ -1,7 +1,10 @@
 import datetime
 import io
 import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import Any, Optional
 
 import pytest
 from django.core.files import File
@@ -14,6 +17,7 @@ from dj_design_system.components import TagComponent
 from dj_design_system.data import ParamSpecData
 from dj_design_system.parameters import (
     BoolParam,
+    DataclassParam,
     DateParam,
     DateTimeParam,
     DecimalParam,
@@ -23,9 +27,11 @@ from dj_design_system.parameters import (
     FloatParam,
     ImageParam,
     IntParam,
+    JSONObjectParam,
     JSONParam,
     ListParam,
     ModelParam,
+    SequenceParam,
     StrCSSClassParam,
     StrParam,
     UUIDParam,
@@ -34,6 +40,7 @@ from dj_design_system.parameters.base import (
     generate_bool_css_class,
     generate_str_css_class,
 )
+from dj_design_system.parameters.dataclass import reconstruct_dataclass
 from dj_design_system.services.gallery_context import ParamTableRowData
 
 
@@ -1538,3 +1545,389 @@ class TestParamTemplateFormatting:
             == "field"
         )
         assert FakeUserParam().format_for_template("user", FakeUser()) == "user"
+
+
+class _CustomSequence(Sequence[str]):
+    def __init__(self, items: tuple[str, ...]) -> None:
+        self._items = items
+
+    def __getitem__(self, index: int | slice) -> Any:
+        return self._items[index]
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+@dataclass(frozen=True)
+class _AddressData:
+    city: str
+    postcode: str = "SW1A"
+
+
+@dataclass(frozen=True)
+class _CustomFromDictTag:
+    label: str
+
+    @classmethod
+    def from_dict(cls, data: dict[str, str]) -> "_CustomFromDictTag":
+        return cls(label=data["label"].upper())
+
+
+@dataclass(frozen=True)
+class _NavEntryData:
+    label: str
+    url: str = "/"
+    address: _AddressData | None = None
+    backup_address: Optional[_AddressData] = None
+    children: list[_AddressData] = field(default_factory=list)
+    tags: tuple[_CustomFromDictTag, ...] = ()
+    coords: tuple[str, _AddressData] | None = None
+    raw_pair: tuple = ()
+    lookup: dict[str, _AddressData] = field(default_factory=dict)
+    computed: str = field(init=False, default="auto")
+
+
+class _NonDataclassLink:
+    def __init__(self, title: str) -> None:
+        self.title = title
+
+    @classmethod
+    def from_dict(cls, data: dict[str, str]) -> "_NonDataclassLink":
+        return cls(title=data["title"])
+
+
+class TestJSONObjectParam:
+    def test_dict_param_remains_strict_in_python(self):
+        class StrictDictComponent(TagComponent):
+            template_format_str = "<div></div>"
+            config = DictParam("Config")
+
+        with pytest.raises(TypeError, match="Expected dict but got str"):
+            StrictDictComponent(config='{"a": 1}')
+
+    def test_parses_json_object_strings_accepts_dicts_and_isolates_default(self):
+        class ConfigComponent(TagComponent):
+            template_format_str = "<div></div>"
+            config = JSONObjectParam("Config", required=False, default='{"a": 1}')
+
+        first = ConfigComponent()
+        second = ConfigComponent()
+        assert first.config == {"a": 1}
+        first.config["b"] = 2
+        assert second.config == {"a": 1}
+
+        assert ConfigComponent(config='  {"k": "v"}  ').config == {"k": "v"}
+        assert ConfigComponent(config={"x": 10}).config == {"x": 10}
+
+    def test_blank_string_returns_none_when_optional_and_raises_when_required(self):
+        class OptionalConfigComponent(TagComponent):
+            template_format_str = "<div></div>"
+            config = JSONObjectParam("Config", required=False)
+
+        class RequiredConfigComponent(TagComponent):
+            template_format_str = "<div></div>"
+            config = JSONObjectParam("Config", required=True)
+
+        assert OptionalConfigComponent(config="").config is None
+        assert OptionalConfigComponent(config="   ").config is None
+        with pytest.raises(ValueError, match="expected valid JSON"):
+            RequiredConfigComponent(config="")
+        with pytest.raises(ValueError, match="expected valid JSON"):
+            RequiredConfigComponent(config="   ")
+
+    def test_malformed_or_non_object_json_raises_value_error(self):
+        class ConfigComponent(TagComponent):
+            template_format_str = "<div></div>"
+            config = JSONObjectParam("Config", required=False)
+
+        with pytest.raises(ValueError, match="expected valid JSON"):
+            ConfigComponent(config="{not valid")
+        with pytest.raises(ValueError, match="expected JSON object"):
+            ConfigComponent(config="[1, 2]")
+        with pytest.raises(ValueError, match="expected JSON object"):
+            ConfigComponent(config="42")
+        with pytest.raises(ValueError, match="expected JSON object"):
+            ConfigComponent(config="null")
+
+    def test_non_dict_non_str_and_required_none_raise_type_error(self):
+        class RequiredConfigComponent(TagComponent):
+            template_format_str = "<div></div>"
+            config = JSONObjectParam("Config", required=True)
+
+        with pytest.raises(TypeError, match="Expected dict but got list"):
+            RequiredConfigComponent(config=[1, 2])
+        with pytest.raises(TypeError, match="Expected dict but got int"):
+            RequiredConfigComponent(config=99)
+        with pytest.raises(TypeError, match="Expected dict but got NoneType"):
+            RequiredConfigComponent(config=None)
+
+
+class TestCollectionParamListAndSequence:
+    def test_list_param_remains_strict_list_only_and_rejects_tuple(self):
+        class ListComponent(TagComponent):
+            template_format_str = "<div></div>"
+            items = ListParam("Items")
+
+        assert ListComponent(items=["a", "b"]).items == ["a", "b"]
+        with pytest.raises(TypeError, match="Expected list but got tuple"):
+            ListComponent(items=("a", "b"))
+
+    def test_sequence_param_accepts_sequences_and_preserves_container_type(self):
+        class SequenceComponent(TagComponent):
+            template_format_str = "<div></div>"
+            items = SequenceParam("Items", item_type=str)
+
+        tuple_comp = SequenceComponent(items=("a", "b"))
+        assert isinstance(tuple_comp.items, tuple)
+        assert tuple_comp.items == ("a", "b")
+
+        list_comp = SequenceComponent(items=["a", "b"])
+        assert isinstance(list_comp.items, list)
+        assert list_comp.items == ["a", "b"]
+
+        custom = _CustomSequence(("x", "y"))
+        custom_comp = SequenceComponent(items=custom)
+        assert custom_comp.items is custom
+
+    @pytest.mark.parametrize(
+        "bad_value",
+        ["abc", b"abc", bytearray(b"abc"), memoryview(b"abc")],
+    )
+    def test_sequence_param_rejects_string_and_byte_sequences(self, bad_value):
+        param = SequenceParam("Items")
+        with pytest.raises(TypeError, match="excluding str/bytes"):
+            param.validate(bad_value)
+        with pytest.raises(TypeError, match="excluding str/bytes"):
+            param.serialize(bad_value)
+
+    def test_item_type_validates_index_rejects_bool_for_int_and_formats_type_name(self):
+        int_list = ListParam("Numbers", item_type=int)
+        assert int_list.type_name == "list[int]"
+        int_list.validate([1, 2, 3])
+        with pytest.raises(
+            TypeError, match="Item at index 1: expected int but got bool"
+        ):
+            int_list.validate([1, True])
+
+        int_or_str = ListParam("Mixed", item_type=(int, str))
+        assert int_or_str.type_name == "list[int | str]"
+        int_or_str.validate([1, "two"])
+        with pytest.raises(
+            TypeError, match="Item at index 0: expected int | str but got bool"
+        ):
+            int_or_str.validate([False])
+
+        int_or_bool = ListParam("Flags", item_type=(int, bool))
+        int_or_bool.validate([1, True, False])
+
+        seq_param = SequenceParam("Addresses", item_type=_AddressData)
+        assert seq_param.type_name == "Sequence[_AddressData]"
+
+    def test_min_items_and_max_items_init_and_runtime_validation(self):
+        with pytest.raises(TypeError, match="min_items must be int but got bool"):
+            ListParam("Items", min_items=True)
+        with pytest.raises(TypeError, match="max_items must be int but got float"):
+            ListParam("Items", max_items=2.5)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="min_items must be >= 0"):
+            ListParam("Items", min_items=-1)
+        with pytest.raises(ValueError, match="min_items .* must be <= max_items"):
+            ListParam("Items", min_items=3, max_items=1)
+        with pytest.raises(ValueError, match="Expected at least 1 items but got 0"):
+            ListParam("Items", min_items=1, default=[])
+
+        bounded = ListParam("Items", min_items=1, max_items=2)
+        bounded.validate(["a"])
+        bounded.validate(["a", "b"])
+        with pytest.raises(ValueError, match="Expected at least 1 items but got 0"):
+            bounded.validate([])
+        with pytest.raises(ValueError, match="Expected at most 2 items but got 3"):
+            bounded.validate(["a", "b", "c"])
+
+    def test_init_validates_item_type_and_item_coercer(self):
+        with pytest.raises(ValueError, match="item_type tuple must not be empty"):
+            ListParam("Items", item_type=())
+        with pytest.raises(TypeError, match="item_type entries must be types"):
+            ListParam("Items", item_type=(str, "bad"))  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="item_type must be a type"):
+            ListParam("Items", item_type="str")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="Expected callable for item_coercer"):
+            ListParam("Items", item_coercer="not-callable")  # type: ignore[arg-type]
+
+    def test_deserialize_reconstructs_dataclass_from_dict_and_item_coercer(self):
+        dc_param = SequenceParam("Addresses", item_type=_AddressData)
+        reconstructed = dc_param.deserialize('[{"city": "London"}, {"city": "Leeds"}]')
+        assert reconstructed == [
+            _AddressData(city="London"),
+            _AddressData(city="Leeds"),
+        ]
+        assert dc_param.deserialize((_AddressData(city="York"),)) == [
+            _AddressData(city="York")
+        ]
+
+        from_dict_param = ListParam("Links", item_type=_NonDataclassLink)
+        links = from_dict_param.deserialize('[{"title": "Docs"}]')
+        assert len(links) == 1
+        assert isinstance(links[0], _NonDataclassLink)
+        assert links[0].title == "Docs"
+
+        union_items_param = ListParam(
+            "Mixed",
+            item_type=(_AddressData, _NonDataclassLink),
+        )
+        mixed = union_items_param.deserialize('[{"city": "Bath"}, {"title": "API"}]')
+        assert mixed[0] == _AddressData(city="Bath")
+        assert isinstance(mixed[1], _NonDataclassLink)
+        assert mixed[1].title == "API"
+
+        coerced_param = ListParam("Ints", item_type=int, item_coercer=int)
+        assert coerced_param.deserialize(["1", "2", 3]) == [1, 2, 3]
+        with pytest.raises(ValueError, match="item at index 1"):
+            coerced_param.deserialize(["1", "bad"])
+
+        with pytest.raises(ValueError, match="item at index 0: expected int"):
+            ListParam("Ints", item_type=int).deserialize("[true]")
+        with pytest.raises(ValueError, match="item at index 0"):
+            dc_param.deserialize('[{"wrong": 1}]')
+
+    def test_serialize_and_format_for_template_for_typed_collections(self):
+        seq_param = SequenceParam("Addresses", item_type=_AddressData)
+        encoded = seq_param.serialize((_AddressData(city="Bristol"),))
+        assert encoded == '[{"city": "Bristol", "postcode": "SW1A"}]'
+        assert (
+            seq_param.format_for_template("addresses", (_AddressData(city="Bristol"),))
+            == "addresses"
+        )
+        with pytest.raises(
+            TypeError, match="Item at index 0: expected _AddressData but got str"
+        ):
+            seq_param.serialize(("bad",))
+        with pytest.raises(
+            TypeError, match="Item at index 1: expected int but got bool"
+        ):
+            ListParam("Nums", item_type=int).serialize([1, True])
+
+        str_list = ListParam("Tags", item_type=str)
+        assert str_list.format_for_template("tags", ["a", "b"]) == "['a', 'b']"
+
+
+class TestDataclassParamAndReconstruction:
+    def test_reconstruct_dataclass_nested_optional_list_tuple_dict_and_from_dict(self):
+        payload = {
+            "label": "Home",
+            "address": {"city": "London", "postcode": "EC1A"},
+            "backup_address": {"city": "Oxford"},
+            "children": [{"city": "Bath"}],
+            "tags": [{"label": "featured"}, {"label": "new"}],
+            "coords": ["primary", {"city": "York"}],
+            "raw_pair": ["x", 1],
+            "lookup": {"hq": {"city": "Cambridge"}},
+        }
+        entry = reconstruct_dataclass(_NavEntryData, payload)
+        assert isinstance(entry, _NavEntryData)
+        assert entry.label == "Home"
+        assert entry.url == "/"
+        assert entry.address == _AddressData(city="London", postcode="EC1A")
+        assert entry.backup_address == _AddressData(city="Oxford")
+        assert entry.children == [_AddressData(city="Bath")]
+        assert entry.tags == (
+            _CustomFromDictTag(label="FEATURED"),
+            _CustomFromDictTag(label="NEW"),
+        )
+        assert entry.coords == ("primary", _AddressData(city="York"))
+        assert entry.raw_pair == ("x", 1)
+        assert entry.lookup == {"hq": _AddressData(city="Cambridge")}
+        assert entry.computed == "auto"
+        assert reconstruct_dataclass(_NavEntryData, entry) is entry
+
+    def test_reconstruct_dataclass_union_with_primitive_before_dataclass(self):
+        @dataclass(frozen=True)
+        class _Destination:
+            target: str | _AddressData
+
+        assert reconstruct_dataclass(_Destination, {"target": "/about"}) == (
+            _Destination(target="/about")
+        )
+        assert reconstruct_dataclass(
+            _Destination, {"target": {"city": "Edinburgh"}}
+        ) == _Destination(target=_AddressData(city="Edinburgh"))
+
+    def test_reconstruct_dataclass_rejects_bad_types_unknown_missing_and_bad_tuple_len(
+        self,
+    ):
+        with pytest.raises(TypeError, match="Expected a dataclass type"):
+            reconstruct_dataclass(dict, {})
+        with pytest.raises(TypeError, match="Expected _AddressData or mapping"):
+            reconstruct_dataclass(_AddressData, "London")
+        with pytest.raises(ValueError, match="Unexpected fields for _AddressData: foo"):
+            reconstruct_dataclass(_AddressData, {"city": "London", "foo": 1})
+        reconstructed_with_init_false = reconstruct_dataclass(
+            _NavEntryData, {"label": "Home", "computed": "ignored"}
+        )
+        assert reconstructed_with_init_false.computed == "auto"
+        with pytest.raises(
+            ValueError, match="Missing required fields for _AddressData: city"
+        ):
+            reconstruct_dataclass(_AddressData, {"postcode": "SW1A"})
+        with pytest.raises(ValueError, match="Expected tuple of length 2 but got 1"):
+            reconstruct_dataclass(
+                _NavEntryData,
+                {"label": "Home", "coords": ["only_one"]},
+            )
+
+    def test_dataclass_param_strict_python_validation_and_metadata(self):
+        with pytest.raises(TypeError, match="Expected a dataclass type"):
+            DataclassParam(dict)
+        with pytest.raises(TypeError, match="Expected a dataclass type"):
+            DataclassParam(_AddressData(city="London"))  # type: ignore[arg-type]
+
+        param = DataclassParam(_AddressData, "Mailing address")
+        param.__set_name__(None, "address")
+        assert param.type is _AddressData
+        assert param.type_name == "_AddressData"
+        assert param.is_structured is True
+        assert "_AddressData" in param.docstring()
+        assert "_AddressData" in str(param)
+        assert ParamSpecData.from_param(param).type_name == "_AddressData"
+        assert (
+            param.format_for_template("address", _AddressData(city="London"))
+            == "address"
+        )
+
+        class AddressComponent(TagComponent):
+            template_format_str = "<div></div>"
+            address = DataclassParam(_AddressData, "Mailing address")
+
+        comp = AddressComponent(address=_AddressData(city="London"))
+        assert comp.address == _AddressData(city="London")
+        with pytest.raises(TypeError, match="Expected _AddressData but got dict"):
+            AddressComponent(address={"city": "London"})
+        with pytest.raises(TypeError, match="Expected _AddressData but got NoneType"):
+            AddressComponent(address=None)
+
+    def test_dataclass_param_wire_serialize_and_deserialize_round_trip(self):
+        param = DataclassParam(_NavEntryData, required=False)
+        original = _NavEntryData(
+            label="Docs",
+            address=_AddressData(city="London"),
+            tags=(_CustomFromDictTag(label="GUIDE"),),
+            coords=("main", _AddressData(city="York")),
+        )
+        wire = param.serialize(original)
+        assert param.deserialize(wire) == original
+        assert param.deserialize({"label": "Docs"}) == _NavEntryData(label="Docs")
+        assert param.deserialize("") is None
+        assert param.deserialize("   ") is None
+        assert param.deserialize("null") is None
+        assert param.serialize(None) == ""
+
+        req_param = DataclassParam(_AddressData, required=True)
+        with pytest.raises(ValueError, match="expected valid JSON"):
+            req_param.deserialize(" ")
+        with pytest.raises(ValueError, match="expected JSON object"):
+            req_param.deserialize("null")
+        with pytest.raises(ValueError, match="expected JSON object"):
+            req_param.deserialize("[1, 2]")
+        with pytest.raises(ValueError, match="invalid data for _AddressData"):
+            req_param.deserialize('{"unknown": 1}')
+        with pytest.raises(TypeError, match="Expected _AddressData but got dict"):
+            req_param.serialize({"city": "London"})

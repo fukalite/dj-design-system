@@ -1,6 +1,8 @@
 import datetime
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -383,3 +385,33 @@ def test_playwright_assessment_plugin_delegates_to_param_serialize(mocker):
     url = mock_page.goto.call_args[0][0]
     assert "published=2026-12-02" in url
     assert "price=19.95" in url
+
+
+def test_playwright_assessment_plugin_serialises_dataclass_and_sequence_params(mocker):
+    @dataclass(frozen=True)
+    class _LinkItem:
+        label: str
+        url: str
+
+    class _StructuredAssessmentComponent(components.TagComponent):
+        lead = parameters.DataclassParam(_LinkItem, "Lead")
+        items = parameters.SequenceParam("Items", item_type=_LinkItem)
+
+    mock_page = mocker.Mock()
+    plugin = VisualRegressionPlugin(
+        page=mock_page, base_url="http://localhost:8000", enable_diff=False
+    )
+
+    mock_comp = mocker.Mock()
+    mock_comp.qualified_name = "test_app__structured"
+    mock_comp.component_class = _StructuredAssessmentComponent
+    mock_comp.gallery_basic_kwargs = {
+        "lead": _LinkItem(label="Home", url="/"),
+        "items": (_LinkItem(label="Docs", url="/docs"),),
+    }
+
+    plugin.run_assessment(mock_comp, "basic", "light")
+    url = mock_page.goto.call_args[0][0]
+    query = parse_qs(urlsplit(url).query)
+    assert query["lead"] == ['{"label": "Home", "url": "/"}']
+    assert query["items"] == ['[{"label": "Docs", "url": "/docs"}]']

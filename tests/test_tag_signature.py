@@ -2,6 +2,7 @@
 
 import datetime
 import uuid
+from dataclasses import dataclass
 from decimal import Decimal
 
 import pytest
@@ -12,9 +13,11 @@ from dj_design_system.gallery import GalleryConfig, Variant
 from dj_design_system.parameters import (
     BoolCSSClassParam,
     BoolParam,
+    DataclassParam,
     DateParam,
     DecimalParam,
     DictParam,
+    SequenceParam,
     StrCSSClassParam,
     StrParam,
     UUIDParam,
@@ -1004,3 +1007,23 @@ class TestParamTemplateFormattingHook:
         assert "issued=issued" in sig.minimal
         assert "total=total" in sig.minimal
         assert "reference=invoice.ref" in sig.minimal
+
+    def test_dataclass_and_typed_sequence_format_as_context_variable_names(self):
+        @dataclass(frozen=True)
+        class NavItem:
+            label: str
+
+        class NavComponent(TagComponent):
+            template_format_str = "<div></div>"
+            lead = DataclassParam(NavItem, "Lead")
+            items = SequenceParam("Items", item_type=NavItem)
+
+        sig = generate_current_tag_signature(
+            NavComponent,
+            {
+                "lead": NavItem(label="Home"),
+                "items": (NavItem(label="Docs"),),
+            },
+        )
+        assert "lead=lead" in sig.minimal
+        assert "items=items" in sig.minimal
