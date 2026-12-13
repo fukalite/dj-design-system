@@ -98,8 +98,10 @@ class ModelParam(BaseParam):
         super().__init__(description=description, **kwargs)
 
     def resolve_model(self) -> Any:
-        """Return the model class, resolving a string reference lazily."""
+        """Return the model class, resolving string or callable references lazily."""
         model = self.__class__.Meta.model  # type: ignore[attr-defined]
+        if callable(model) and not isinstance(model, type):
+            model = model()
         if isinstance(model, str):
             return apps.get_model(model)
         return model
