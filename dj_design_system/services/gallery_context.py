@@ -334,8 +334,6 @@ def get_form_and_sandbox_spec(
             component_name=tag_signature.maximal_spec.component_name,
             params=keyword_kwargs,
             positional_args=positional_values,
-            # Without an active variant, InstanceParam values come from the
-            # maximal example's variant.
             variant=variant_name
             or (tag_signature.maximal_spec.variant if live_params else None),
         )

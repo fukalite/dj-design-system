@@ -928,8 +928,6 @@ def _build_example_signature(
             component_name=canvas_name,
             params={**kw_vals, **slot_params},
             positional_args=tuple(pos_vals),
-            # InstanceParam values cannot go in the canvas URL, so name the
-            # variant and let the canvas take them from its kwargs.
             variant=(
                 variant.name
                 if variant.canvas_template

@@ -271,8 +271,6 @@ def _build_bool_field(spec: BoolParam, name: str) -> forms.Field:
 
 @build_field_for_param.register(InstanceParam)
 def _build_instance_field(spec: InstanceParam, name: str) -> forms.Field:
-    # Read-only: a form field cannot build a live object, so the sandbox
-    # takes the value from the active variant.
     common = build_common_field_kwargs(spec=spec, name=name)
     common["help_text"] = f"{common['help_text']} Set by the gallery variant.".strip()
     common["validators"] = []

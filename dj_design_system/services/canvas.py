@@ -482,8 +482,7 @@ def build_canvas_url(
 
     positional_arg_names: list[str] = []
     param_specs: dict[str, BaseParam] = {}
-    # InstanceParam values are live objects; the canvas reads them from the
-    # variant instead of the URL.
+    # Live InstanceParam objects can't go in a URL; the canvas reads them from the variant.
     skipped: set[str] = set()
     try:
         target_registry = registry if registry is not None else component_registry
