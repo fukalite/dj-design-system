@@ -16,6 +16,7 @@ from dj_design_system.parameters.collections import (
 )
 from dj_design_system.parameters.dataclass import DataclassParam
 from dj_design_system.parameters.field import FieldParam
+from dj_design_system.parameters.instance import InstanceParam
 from dj_design_system.parameters.model import ModelParam
 from dj_design_system.parameters.numeric import (
     BaseNumericParam,
@@ -67,6 +68,7 @@ __all__ = [
     "StrCSSClassParam",
     "BoolCSSClassParam",
     "FieldParam",
+    "InstanceParam",
     "ModelParam",
     "UserParam",
 ]
