@@ -171,6 +171,7 @@ Pick the narrowest descriptor that matches what your component needs:
 - Use `SequenceParam(item_type=...)` when any ordered, indexable container (`list`, `tuple`, Wagtail `StreamValue`) is acceptable and you want to keep the caller's container type.
 - Use `IterableParam(item_type=...)` when callers may pass generators, sets, `dict.values()`, or model iterables (`QuerySet`, `list[Article]`, `tuple[Article, ...]`). `IterableParam` materialises incoming iterables to a `list` in `clean()` so repeated template iteration never exhausts an iterator.
 - Use `QuerySetParam(Model)` (or `QuerySetParam("app_label.Model")`) when the component genuinely depends on a Django `QuerySet` bound to that model (for instance, calling `.count()`, `.order_by()`, `.select_related()`, or rendering a multi-select model picker in the gallery sandbox). If the template only loops over model instances, prefer `IterableParam(item_type=Model)` so callers can pass either a `QuerySet` or a pre-evaluated `list[Model]` in tests and views without hitting the database.
+- Use [`InstanceParam(cls)`](#instanceparam) for a single object of any other class, such as a Django `Page` or `Form`. The template gets the object itself. For a model instance whose fields should be flattened into the context, use [`ModelParam`](#modelparam) instead.
 
 ### Dataclasses, Enums, and Django Choices
 
@@ -189,6 +190,8 @@ from dj_design_system.parameters import BaseParam
 class RichTextParam(BaseParam):
     type = str | RichText
 ```
+
+If all you need is "an instance of one of these classes", [`InstanceParam`](#instanceparam) does it without a subclass: `InstanceParam((str, "myapp.richtext.RichText"))`.
 
 ### ModelParam
 
