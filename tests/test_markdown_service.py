@@ -2,10 +2,11 @@
 
 from pathlib import Path
 
+import markdown as markdown_lib
 import pytest
 from django.test import override_settings
 
-from dj_design_system.services.markdown import render_markdown_doc
+from dj_design_system.services.markdown import LooseListExtension, render_markdown_doc
 
 
 @pytest.mark.django_db
@@ -188,3 +189,99 @@ class TestRenderMarkdownService:
         )
         assert "themes/light.css" in doc_ctx["doc_html"]
         assert "demo_components/app_bundle.css" in doc_ctx["doc_html"]
+
+    def test_render_markdown_doc_parses_loose_lists_without_blank_line(
+        self, tmp_path: Path
+    ) -> None:
+        doc = tmp_path / "loose_lists.md"
+        doc.write_text(
+            "Intro paragraph:\n- item one\n- item two\n\nSteps:\n1. first\n2. second\n",
+            encoding="utf-8",
+        )
+
+        html = render_markdown_doc(file_path=doc)
+        assert "<p>Intro paragraph:</p>" in html
+        assert "<ul>" in html
+        assert "<li>item one</li>" in html
+        assert "<ol>" in html
+        assert "<li>first</li>" in html
+
+
+class TestLooseListExtension:
+    def test_loose_bullet_list_after_paragraph(self) -> None:
+        text = "Some text:\n- bullet 1\n- bullet 2"
+        html = markdown_lib.markdown(
+            text=text, extensions=[LooseListExtension(), "sane_lists"]
+        )
+        assert "<p>Some text:</p>" in html
+        assert "<ul>" in html
+        assert "<li>bullet 1</li>" in html
+        assert "<li>bullet 2</li>" in html
+
+    def test_loose_asterisk_bullet_list(self) -> None:
+        text = "Intro:\n* first\n* second"
+        html = markdown_lib.markdown(
+            text=text, extensions=[LooseListExtension(), "sane_lists"]
+        )
+        assert "<p>Intro:</p>" in html
+        assert "<ul>" in html
+        assert "<li>first</li>" in html
+
+    def test_loose_numbered_list_after_paragraph(self) -> None:
+        text = "Steps to follow:\n1. Step one\n2. Step two"
+        html = markdown_lib.markdown(
+            text=text, extensions=[LooseListExtension(), "sane_lists"]
+        )
+        assert "<p>Steps to follow:</p>" in html
+        assert "<ol>" in html
+        assert "<li>Step one</li>" in html
+        assert "<li>Step two</li>" in html
+
+    def test_fenced_code_block_preserved(self) -> None:
+        text = "```python\nSome text:\n- not a bullet list item\n```"
+        html = markdown_lib.markdown(
+            text=text, extensions=[LooseListExtension(), "fenced_code"]
+        )
+        assert "- not a bullet list item" in html
+        assert "<ul>" not in html
+
+    def test_tilde_fenced_code_block_preserved(self) -> None:
+        text = "~~~text\nSome text:\n- not a bullet list item\n~~~"
+        html = markdown_lib.markdown(
+            text=text, extensions=[LooseListExtension(), "fenced_code"]
+        )
+        assert "- not a bullet list item" in html
+        assert "<ul>" not in html
+
+    def test_nested_opening_fence_line_does_not_close_outer_fence(self) -> None:
+        text = "~~~~markdown\nSome text:\n```python\n- still inside fence\n~~~~"
+        html = markdown_lib.markdown(
+            text=text, extensions=[LooseListExtension(), "fenced_code"]
+        )
+        assert "- still inside fence" in html
+        assert "<ul>" not in html
+
+    def test_list_after_heading_preserved(self) -> None:
+        text = "# Heading\n- item 1\n- item 2"
+        html = markdown_lib.markdown(
+            text=text, extensions=[LooseListExtension(), "sane_lists"]
+        )
+        assert "<h1>Heading</h1>" in html
+        assert "<ul>" in html
+        assert "<li>item 1</li>" in html
+
+    def test_list_already_spaced_preserved(self) -> None:
+        text = "Paragraph\n\n- item 1\n- item 2"
+        html = markdown_lib.markdown(
+            text=text, extensions=[LooseListExtension(), "sane_lists"]
+        )
+        assert "<p>Paragraph</p>" in html
+        assert "<ul>" in html
+
+    def test_multiline_list_item_stays_tight(self) -> None:
+        text = "- item 1\n  continuation\n- item 2"
+        html = markdown_lib.markdown(
+            text=text, extensions=[LooseListExtension(), "sane_lists"]
+        )
+        assert "<li>item 1\n  continuation</li>" in html
+        assert "<li>item 2</li>" in html
