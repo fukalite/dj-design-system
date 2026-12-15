@@ -59,6 +59,7 @@ __all__ = [
     "merge_variant_params",
     "get_component_media",
     "build_canvas_url",
+    "build_canvas_url_for_component",
     "resolve_component",
     "coerce_single",
     "serialize_param_value",
@@ -468,36 +469,28 @@ RESERVED_CANVAS_PARAMS = frozenset(
 )
 
 
-def build_canvas_url(
+def build_canvas_url_for_component(
+    *,
     spec: CanvasSpec,
     base_url: str,
-    registry: ComponentRegistry | None = None,
+    component_class: type[Any] | None = None,
     mode: str | None = None,
     theme: str | None = None,
     color_scheme: ColorScheme | str | None = None,
     **extra_query: Any,
 ) -> str:
-    """Build a URL for the canvas iframe view from a ``CanvasSpec``."""
+    """Build a canvas iframe URL using an already-resolved component class."""
     query: dict[str, Any] = {}
 
     positional_arg_names: list[str] = []
     param_specs: dict[str, BaseParam] = {}
-    # Live InstanceParam objects can't go in a URL; the canvas reads them from the variant.
     skipped: set[str] = set()
-    try:
-        target_registry = registry if registry is not None else component_registry
-        info = resolve_component(spec.component_name, target_registry)
-        if hasattr(info.component_class, "get_positional_args"):
-            positional_arg_names = info.component_class.get_positional_args()
-        if hasattr(info.component_class, "get_params"):
-            param_specs = info.component_class.get_params()
-            skipped = instance_param_names(info.component_class)
-    except Exception as exc:
-        logger.debug(
-            "Could not resolve component '%s' or its positional args: %s",
-            spec.component_name,
-            exc,
-        )
+    if isinstance(component_class, type):
+        if hasattr(component_class, "get_positional_args"):
+            positional_arg_names = component_class.get_positional_args()
+        if hasattr(component_class, "get_params"):
+            param_specs = component_class.get_params()
+            skipped = instance_param_names(component_class)
 
     for i, value in enumerate(spec.positional_args):
         if i < len(positional_arg_names):
@@ -521,7 +514,6 @@ def build_canvas_url(
                 value=value, param_spec=param_specs.get(key)
             )
 
-    # Core canvas control parameters take priority to avoid parameter shadowing
     query["component"] = spec.component_name
     if spec.variant:
         query[control_param_key("variant")] = spec.variant
@@ -543,6 +535,39 @@ def build_canvas_url(
     query_str = urlencode(query)
     sep = "&" if "?" in base_url else "?"
     return f"{base_url}{sep}{query_str}"
+
+
+def build_canvas_url(
+    spec: CanvasSpec,
+    base_url: str,
+    registry: ComponentRegistry | None = None,
+    mode: str | None = None,
+    theme: str | None = None,
+    color_scheme: ColorScheme | str | None = None,
+    **extra_query: Any,
+) -> str:
+    """Build a URL for the canvas iframe view from a ``CanvasSpec``."""
+    component_class: type[Any] | None = None
+    try:
+        target_registry = registry if registry is not None else component_registry
+        info = resolve_component(spec.component_name, target_registry)
+        component_class = info.component_class
+    except Exception as exc:
+        logger.debug(
+            "Could not resolve component '%s' or its positional args: %s",
+            spec.component_name,
+            exc,
+        )
+
+    return build_canvas_url_for_component(
+        spec=spec,
+        base_url=base_url,
+        component_class=component_class,
+        mode=mode,
+        theme=theme,
+        color_scheme=color_scheme,
+        **extra_query,
+    )
 
 
 def resolve_component(name: str, registry: ComponentRegistry) -> ComponentInfo:

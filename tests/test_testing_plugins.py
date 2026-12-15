@@ -5,8 +5,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from django.http import QueryDict
 
 from dj_design_system import components, data, gallery, parameters
+from dj_design_system.services import canvas as canvas_service
+from dj_design_system.services.registry import ComponentRegistry
 from dj_design_system.testing.plugins import (
     AccessibilityPlugin,
     HTMLValidationPlugin,
@@ -415,3 +418,105 @@ def test_playwright_assessment_plugin_serialises_dataclass_and_sequence_params(m
     query = parse_qs(urlsplit(url).query)
     assert query["lead"] == ['{"label": "Home", "url": "/"}']
     assert query["items"] == ['[{"label": "Docs", "url": "/docs"}]']
+
+
+def test_playwright_assessment_plugin_skips_instance_params_and_passes_explicit_variants(
+    mocker,
+):
+    class _LivePayload:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+    class _InstanceAssessmentComponent(components.TagComponent):
+        template_format_str = "<span>{heading}: {payload.label}</span>"
+        payload = parameters.InstanceParam(_LivePayload, "Live payload")
+        heading = parameters.StrParam("Heading", default="Default")
+
+    mock_page = mocker.Mock()
+    plugin = VisualRegressionPlugin(
+        page=mock_page, base_url="http://localhost:8000", enable_diff=False
+    )
+
+    mock_comp = mocker.Mock()
+    mock_comp.qualified_name = "test_app__instance_widget"
+    mock_comp.component_class = _InstanceAssessmentComponent
+    mock_comp.gallery_config = gallery.GalleryConfig(
+        param_defaults={"payload": lambda: _LivePayload("default")},
+        variants=[
+            gallery.Variant(
+                name="basic",
+                kwargs={"payload": lambda: _LivePayload("basic"), "heading": "Intro"},
+            ),
+            gallery.Variant(
+                name="custom",
+                kwargs={"payload": _LivePayload("custom"), "heading": "Custom"},
+            ),
+        ],
+    )
+
+    plugin.run_assessment(mock_comp, "custom", "light")
+    custom_query = parse_qs(urlsplit(mock_page.goto.call_args[0][0]).query)
+    assert "payload" not in custom_query
+    assert custom_query["heading"] == ["Custom"]
+    assert custom_query["_dds_variant"] == ["custom"]
+    assert custom_query["_dds_theme"] == ["light"]
+
+    mock_page.goto.reset_mock()
+    plugin.run_assessment(mock_comp, "basic", "dark")
+    basic_query = parse_qs(urlsplit(mock_page.goto.call_args[0][0]).query)
+    assert "payload" not in basic_query
+    assert basic_query["heading"] == ["Intro"]
+    assert basic_query["_dds_variant"] == ["basic"]
+    assert basic_query["_dds_theme"] == ["dark"]
+
+    mock_page.goto.reset_mock()
+    plugin.run_assessment(mock_comp, "maximal", "light")
+    maximal_query = parse_qs(urlsplit(mock_page.goto.call_args[0][0]).query)
+    assert "payload" not in maximal_query
+    assert "_dds_variant" not in maximal_query
+
+
+def test_playwright_assessment_plugin_instance_param_url_renders_on_canvas(mocker):
+    class _LivePayload:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def __str__(self) -> str:
+            return self.label
+
+    class _InstanceRenderComponent(components.TagComponent):
+        template_format_str = "<span>{heading}: {payload}</span>"
+        payload = parameters.InstanceParam(_LivePayload, "Live payload")
+        heading = parameters.StrParam("Heading", default="Default")
+
+    cfg = gallery.GalleryConfig(
+        variants=[
+            gallery.Variant(
+                name="basic",
+                kwargs={"payload": lambda: _LivePayload("live"), "heading": "Ready"},
+            ),
+        ]
+    )
+    info = data.ComponentInfo(
+        component_class=_InstanceRenderComponent,
+        name="instance_render",
+        app_label="test_app",
+        relative_path="instance_render",
+    )
+    info.__dict__["gallery_config"] = cfg
+    registry = ComponentRegistry()
+    registry._components.append(info)
+
+    mock_page = mocker.Mock()
+    plugin = VisualRegressionPlugin(
+        page=mock_page, base_url="http://localhost:8000", enable_diff=False
+    )
+    plugin.run_assessment(info, "basic", "light")
+
+    url = mock_page.goto.call_args[0][0]
+    spec = canvas_service.resolve_from_get_params(
+        QueryDict(urlsplit(url).query),
+        registry,
+    )
+    rendered = canvas_service.render_component(spec, registry, raise_errors=True)
+    assert rendered == "<span>Ready: live</span>"

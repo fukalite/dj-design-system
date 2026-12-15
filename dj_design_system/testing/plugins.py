@@ -1,10 +1,9 @@
 import shutil
-import urllib.parse
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from dj_design_system.data import ComponentInfo
+from dj_design_system.data import CanvasSpec, ComponentInfo
 from dj_design_system.services import canvas as canvas_service
 from dj_design_system.testing.engine import AssessmentPlugin
 from dj_design_system.testing.visual import ScreenshotMismatch, compare_images
@@ -51,29 +50,43 @@ class PlaywrightAssessmentPlugin(AssessmentPlugin):
                 return canvas_service.resolve_param_values(params=raw_max)
         return {}
 
+    def _has_explicit_variant(self, component: ComponentInfo, variant: str) -> bool:
+        cfg = getattr(component, "gallery_config", None)
+        if cfg is None or not isinstance(getattr(cfg, "variants", None), (list, tuple)):
+            return False
+        return cfg.get_variant(variant) is not None
+
     def _navigate_to_component(
         self, component: ComponentInfo, variant: str, theme: str
     ) -> Any:
         kwargs = self._resolve_kwargs(component, variant)
-        params: dict[str, str] = {"component": component.qualified_name}
-        comp_cls = getattr(component, "component_class", None)
-        param_specs = (
-            comp_cls.get_params()
-            if isinstance(comp_cls, type) and hasattr(comp_cls, "get_params")
-            else {}
-        )
-
+        resolved_params: dict[str, Any] = {}
         for key, value in kwargs.items():
-            value = canvas_service.resolve_param_value(val=value)
-            if value is not None:
-                params[key] = canvas_service.serialize_param_value(
-                    value=value, param_spec=param_specs.get(key)
-                )
+            resolved = canvas_service.resolve_param_value(val=value)
+            if resolved is not None:
+                resolved_params[key] = resolved
 
-        if variant and variant not in ("basic", "maximal"):
-            params["_dds_variant"] = variant
-        params["_dds_theme"] = theme
-        url = f"{self.base_url}/_canvas/?{urllib.parse.urlencode(params, doseq=True)}"
+        spec_variant = (
+            variant
+            if variant
+            and (
+                self._has_explicit_variant(component, variant)
+                or variant not in ("basic", "maximal")
+            )
+            else None
+        )
+        comp_cls = getattr(component, "component_class", None)
+        spec = CanvasSpec(
+            component_name=component.qualified_name,
+            params=resolved_params,
+            variant=spec_variant,
+        )
+        url = canvas_service.build_canvas_url_for_component(
+            spec=spec,
+            base_url=f"{self.base_url}/_canvas/",
+            component_class=comp_cls if isinstance(comp_cls, type) else None,
+            theme=theme,
+        )
         return self.page.goto(url)
 
 
