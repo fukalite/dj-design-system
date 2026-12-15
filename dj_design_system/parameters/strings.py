@@ -5,33 +5,23 @@ from collections.abc import Sequence
 from typing import Any, Unpack
 from urllib.parse import urlsplit
 
-from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
 from django.utils.functional import Promise
-from django.utils.safestring import SafeData, SafeString
+from django.utils.safestring import SafeString
 
 from dj_design_system.parameters.base import (
     MISSING,
     BaseParam,
     BaseParamKwargs,
     generate_str_css_class,
+    resolve_promise,
 )
 
 
 DEFAULT_URL_SCHEMES: tuple[str, ...] = ("http", "https")
 RELATIVE_URL_PREFIXES: tuple[str, ...] = ("/", "./", "../", "?", "#")
 DISALLOWED_RELATIVE_PREFIXES: tuple[str, ...] = ("//", "/\\", "\\")
-
-
-def _coerce_promise_str(value: Any) -> Any:
-    """Resolve a Django Promise to str, preserving SafeData as SafeString."""
-    if not isinstance(value, Promise):
-        return value
-    resolved = str(value)
-    if isinstance(value, SafeData) and not isinstance(resolved, SafeString):
-        return SafeString(resolved)
-    return resolved
 
 
 class StrParam(BaseParam):
@@ -64,19 +54,41 @@ class StrParam(BaseParam):
         self.allow_blank = (
             (not bool(required)) if allow_blank is None else bool(allow_blank)
         )
-        raw_default = kwargs.get("default", MISSING)
-        lazy_default = raw_default if isinstance(raw_default, Promise) else MISSING
-        if lazy_default is not MISSING and kwargs.get("default_factory") is not None:
-            raise ValueError("Cannot specify both 'default' and 'default_factory'.")
-        if lazy_default is not MISSING and not apps.ready:
-            kwargs = {**kwargs, "default": MISSING}
+        self._default_from_empty_value = False
         super().__init__(description=description, **kwargs)
-        if lazy_default is not MISSING:
-            self.default = lazy_default
+
+    def _prepare_default(self, default: Any) -> Any:
+        if isinstance(default, Promise):
+            return default
+        if (
+            not self.required
+            and isinstance(self.empty_value, Promise)
+            and isinstance(default, str)
+        ):
+            normalised = default.strip() if self.strip else default
+            if not normalised:
+                self._default_from_empty_value = True
+                return self.empty_value
+        return super()._prepare_default(default)
+
+    def _has_dynamic_default(self) -> bool:
+        return isinstance(self.default, Promise)
+
+    def resolve_default(self) -> Any:
+        """Evaluate, clean, and validate a lazy default in the active locale."""
+        if isinstance(self.default, Promise):
+            cleaned = (
+                self.clean("")
+                if self._default_from_empty_value
+                else self.clean(self.default)
+            )
+            self.validate(cleaned)
+            return cleaned
+        return self.default
 
     def clean(self, value: Any) -> Any:
         """Resolve lazy translations, trim whitespace, and normalise empty optional strings."""
-        value = _coerce_promise_str(value)
+        value = resolve_promise(value=value)
         if not isinstance(value, str):
             return value
         if self.strip:
@@ -86,19 +98,7 @@ class StrParam(BaseParam):
                     SafeString(stripped) if isinstance(value, SafeString) else stripped
                 )
         if not self.required and not value:
-            return _coerce_promise_str(self.empty_value)
-        return value
-
-    def format_for_template(self, param_name: str, value: Any) -> str:
-        """Format string and lazy translation values as quoted template literals."""
-        return super().format_for_template(param_name, _coerce_promise_str(value))
-
-    def __get__(self, obj: Any, objtype: Any = None) -> Any:
-        value = super().__get__(obj, objtype)
-        if obj is not None and isinstance(value, Promise):
-            cleaned = self.clean(value)
-            self.validate(cleaned)
-            return cleaned
+            return resolve_promise(value=self.empty_value)
         return value
 
     def _validate_value(self, value: Any) -> None:
@@ -106,6 +106,7 @@ class StrParam(BaseParam):
             raise ValueError("Value must not be blank.")
 
     def get_css_classes(self, param_name: str, value: Any) -> list[str]:
+        value = resolve_promise(value=value)
         if isinstance(self.css_class, str):
             return [self.css_class] if value else []
         if self.css_class:

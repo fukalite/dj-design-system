@@ -34,6 +34,7 @@ from dj_design_system.gallery import GalleryConfig, Variant
 from dj_design_system.parameters.base import (
     BaseParam,
     is_dataclass_instance,
+    resolve_param_default,
     serialize_json_value,
 )
 from dj_design_system.parameters.instance import instance_param_names
@@ -355,7 +356,7 @@ def _render_with_canvas_template(
         component_class.get_params() if hasattr(component_class, "get_params") else {}
     )
     param_defaults = {
-        name: resolve_param_value(val=getattr(spec, "default", None))
+        name: resolve_param_value(val=resolve_param_default(spec=spec))
         for name, spec in param_specs.items()
     }
     template_kwargs = {**param_defaults, **resolved_kwargs}

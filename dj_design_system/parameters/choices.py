@@ -10,6 +10,7 @@ from dj_design_system.parameters.base import (
     BaseParam,
     BaseParamKwargs,
     generate_str_css_class,
+    resolve_promise,
 )
 from dj_design_system.parameters.numeric import IntParam
 from dj_design_system.parameters.strings import StrParam
@@ -170,6 +171,7 @@ class TextChoicesParam(StrParam):
 
     def deserialize(self, value: Any) -> Any:
         """Resolve a TextChoices member from its raw value or member name."""
+        value = resolve_promise(value=value)
         if isinstance(value, self.choices_cls):
             return value
         if self._is_optional_blank(value):

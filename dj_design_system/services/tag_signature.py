@@ -21,6 +21,7 @@ from dj_design_system.parameters import (
     StrParam,
     URLParam,
 )
+from dj_design_system.parameters.base import resolve_param_default, resolve_promise
 from dj_design_system.parameters.instance import instance_param_names
 from dj_design_system.parameters.model import ModelParam
 from dj_design_system.services import config as config_service
@@ -87,8 +88,9 @@ def _generate_example_value(
             index=str_example_index,
         )
 
-    if param_spec.default is not None and param_spec.default != "":
-        return param_spec.default
+    default_val = resolve_param_default(spec=param_spec)
+    if default_val is not None and default_val != "":
+        return default_val
 
     if hasattr(param_spec, "choices") and param_spec.choices:
         non_empty = [c for c in param_spec.choices if c != ""]
@@ -120,7 +122,7 @@ def _generate_example_value(
         )
         return model.objects.filter(pk__in=pk_list).order_by("-pk")
 
-    return param_spec.default if param_spec.default is not None else None
+    return default_val if default_val is not None else None
 
 
 def _format_param_for_tag(
@@ -151,6 +153,7 @@ def _format_positional_arg(
     if param_spec is not None and hasattr(param_spec, "format_for_template"):
         return param_spec.format_for_template(param_name, value)
 
+    value = resolve_promise(value=value)
     if isinstance(value, bool):
         return str(value)
     if isinstance(value, str):
@@ -637,8 +640,9 @@ def _build_defaults_positional_values(
 
         if arg_name in params:
             spec = params[arg_name]
-            if spec.default is not None and spec.default != "":
-                value = spec.default
+            default_val = resolve_param_default(spec=spec)
+            if default_val is not None and default_val != "":
+                value = default_val
                 defaults_positional.append(
                     _format_positional_arg(
                         param_name=arg_name, value=value, param_spec=spec
@@ -763,8 +767,9 @@ def _build_defaults_keyword_values(
             continue
 
         value = None
-        if spec.default is not None and spec.default != "":
-            value = spec.default
+        default_val = resolve_param_default(spec=spec)
+        if default_val is not None and default_val != "":
+            value = default_val
         elif spec.required:
             value = _generate_example_value(
                 spec, param_name, str_index, param_factory=param_factory

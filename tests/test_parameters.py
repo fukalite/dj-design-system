@@ -10,7 +10,6 @@ from typing import Any, Optional
 from unittest import mock
 
 import pytest
-from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.files import File
@@ -22,8 +21,11 @@ from django.utils.safestring import SafeString, mark_safe
 from django.utils.translation import gettext_lazy as _
 
 from dj_design_system import parameters as parameters_module
+from dj_design_system.api.serializers import ComponentListSerializer
 from dj_design_system.components import TagComponent
-from dj_design_system.data import ParamSpecData
+from dj_design_system.data import CanvasSpec, ComponentInfo, ParamSpecData
+from dj_design_system.forms import build_component_form
+from dj_design_system.gallery import GalleryConfig
 from dj_design_system.parameters import (
     BaseParam,
     BoolParam,
@@ -59,7 +61,13 @@ from dj_design_system.parameters.base import (
     generate_str_css_class,
 )
 from dj_design_system.parameters.dataclass import reconstruct_dataclass
-from dj_design_system.services.gallery_context import ParamTableRowData
+from dj_design_system.services import canvas as canvas_service
+from dj_design_system.services.gallery_context import (
+    ParamTableRowData,
+    generate_signature_usage,
+)
+from dj_design_system.services.registry import ComponentRegistry
+from dj_design_system.services.tag_signature import generate_tag_signature
 
 
 # ---------------------------------------------------------------------------
@@ -1120,55 +1128,241 @@ class TestStrParamNormalisation:
             "https://example.com"
         )
         assert StrParam("Label").format_for_template("label", _("New")) == '"New"'
+        assert (
+            StrParam("Note", required=False, empty_value=None).format_for_template(
+                "note", _("   ")
+            )
+            == '"   "'
+        )
+        nested = lazy(lambda: _("  Nested  "), str)()
+        assert BadgeComponent(label=nested).label == "Nested"
+        assert TextChoicesParam(_ArticleStatus).deserialize(_("draft")) is (
+            _ArticleStatus.DRAFT
+        )
+        assert (
+            TextChoicesParam(_ArticleStatus, required=False).deserialize(_("   "))
+            is None
+        )
 
         with pytest.raises(ValueError, match="Value must not be blank"):
             BadgeComponent(label=_("   "))
         with pytest.raises(ValueError, match="Enter a valid URL"):
             BadgeComponent(label=_("New"), href=_("not-a-url"))
 
-    def test_lazy_default_and_empty_value_evaluate_in_active_locale(self):
-        locale_state = {"default": "New", "empty": "None"}
-        lazy_default = lazy(lambda: locale_state["default"], str)()
-        lazy_empty = lazy(lambda: locale_state["empty"], str)()
+    def test_rejects_non_string_promises_across_assignment_default_and_empty_value(
+        self,
+    ):
+        lazy_int = lazy(lambda: 123, int)()
+        lazy_none = lazy(lambda: None, type(None))()
+        lazy_list = lazy(lambda: [1, 2], list)()
+
+        class StrictBadge(TagComponent):
+            template_format_str = "<span>{label}</span>"
+            label = StrParam("Label")
+            opt_empty = StrParam("Opt", required=False, empty_value=lazy_int)
+            bad_default = StrParam("Bad", default=lazy_int)
+
+        with pytest.raises(TypeError, match="Expected str but got int"):
+            StrictBadge(label=lazy_int)
+        with pytest.raises(TypeError, match="Expected str but got NoneType"):
+            StrictBadge(label=lazy_none)
+        with pytest.raises(TypeError, match="Expected str but got list"):
+            StrictBadge(label=lazy_list)
+        with pytest.raises(TypeError, match="Expected str but got int"):
+            StrictBadge(label="ok", opt_empty="")
+        with pytest.raises(TypeError, match="Expected str but got int"):
+            getattr(StrictBadge(label="ok"), "bad_default")
+
+        cycle_ref: list[Any] = []
+        self_cycle = lazy(lambda: cycle_ref[0], str)()
+        cycle_ref.append(self_cycle)
+        with pytest.raises(ValueError, match="Cyclic Promise"):
+            StrictBadge(label=self_cycle)
+
+        pair_ref: list[Any] = []
+        first_cycle = lazy(lambda: pair_ref[1], str)()
+        second_cycle = lazy(lambda: pair_ref[0], str)()
+        pair_ref.extend([first_cycle, second_cycle])
+        with pytest.raises(ValueError, match="Cyclic Promise"):
+            StrictBadge(label=first_cycle)
+
+        class _PlainPromise(Promise):
+            def __str__(self) -> str:
+                return "plain-promise"
+
+        assert StrictBadge(label=_PlainPromise()).label == "plain-promise"
+
+    def test_lazy_default_and_empty_value_evaluate_in_active_locale_and_cache_per_instance(
+        self,
+    ):
+        locale_state = {"default": "  New  ", "empty": "None"}
+        default_resolver = mock.Mock(side_effect=lambda: locale_state["default"])
+        empty_resolver = mock.Mock(side_effect=lambda: locale_state["empty"])
+        validator = mock.Mock()
+        lazy_default = lazy(default_resolver, str)()
+        lazy_empty = lazy(empty_resolver, str)()
 
         class LocalisedBadge(TagComponent):
-            template_format_str = "<span>{label}</span>"
-            label = StrParam("Label", required=False, default=lazy_default)
-            fallback = StrParam("Fallback", required=False, empty_value=lazy_empty)
+            template_format_str = "<span class='{classes}' {attrs}>{label}</span>"
+            label = StrParam(
+                "Label",
+                required=False,
+                default=lazy_default,
+                css_class=True,
+                attr="title",
+                validators=[validator],
+            )
+            fallback = StrParam(
+                "Fallback",
+                required=False,
+                default="",
+                empty_value=lazy_empty,
+            )
 
+        assert default_resolver.call_count == 0
+        assert empty_resolver.call_count == 0
         assert isinstance(LocalisedBadge.label.default, Promise)
-        assert LocalisedBadge().label == "New"
-        assert LocalisedBadge(fallback="   ").fallback == "None"
+        assert isinstance(LocalisedBadge.fallback.default, Promise)
+
+        first = LocalisedBadge()
+        rendered_first = first.render()
+        assert first.label == "New"
+        assert first.fallback == "None"
+        assert 'title="New"' in rendered_first
+        assert default_resolver.call_count == 1
+        assert validator.call_count == 1
 
         locale_state["default"] = "Nouveau"
         locale_state["empty"] = "Aucun"
-        assert LocalisedBadge().label == "Nouveau"
+        second = LocalisedBadge()
+        assert second.label == "Nouveau"
+        assert second.fallback == "Aucun"
         assert LocalisedBadge(fallback="   ").fallback == "Aucun"
+        assert default_resolver.call_count == 2
+
+        padded_empty_resolver = mock.Mock(return_value="  pad  ")
+        blank_empty_resolver = mock.Mock(return_value="")
+
+        class EmptyFallbackDefaults(TagComponent):
+            template_format_str = "<span>{padded}{blank}</span>"
+            padded = StrParam(
+                "Padded",
+                required=False,
+                default="",
+                empty_value=lazy(padded_empty_resolver, str)(),
+            )
+            blank = StrParam(
+                "Blank",
+                required=False,
+                default="",
+                empty_value=lazy(blank_empty_resolver, str)(),
+            )
+
+        empty_comp = EmptyFallbackDefaults()
+        assert empty_comp.padded == "  pad  "
+        assert empty_comp.blank == ""
+        assert padded_empty_resolver.call_count == 1
+        assert blank_empty_resolver.call_count == 1
+
+        class InvalidDefaults(TagComponent):
+            template_format_str = "<span>{strict}{href}</span>"
+            strict = StrParam("Strict", default=_("   "), allow_blank=False)
+            href = URLParam("Href", default=_("not-a-url"))
 
         with pytest.raises(ValueError, match="Value must not be blank"):
-            StrParam("Strict", default=_("   "), allow_blank=False)
+            getattr(InvalidDefaults(), "strict")
         with pytest.raises(ValueError, match="Enter a valid URL"):
-            URLParam("Href", default=_("not-a-url"))
+            getattr(InvalidDefaults(), "href")
         with pytest.raises(ValueError, match="Cannot specify both"):
             StrParam("Dup", default=_("New"), default_factory=lambda: "x")
 
-    def test_lazy_default_defers_evaluation_before_apps_ready(self):
-        calls = {"count": 0}
+    def test_promise_html_attrs_css_classes_and_resolve_default_metadata(self):
+        attr_param = StrParam("Title", attr="title", css_class=True, required=False)
+        assert attr_param.get_html_attributes("title", _("   ")) == {}
+        assert attr_param.format_html_attributes("title", _("   ")) == ""
+        assert attr_param.get_html_attributes("title", _("Hello")) == {"title": "Hello"}
+        assert type(attr_param.get_html_attributes("title", _("Hello"))["title"]) is str
+        assert attr_param.get_css_classes("title", _("hero_card")) == ["hero-card"]
+        assert attr_param.get_css_classes("title", _("")) == []
+        assert (
+            StrParam("Title", css_class="has-title", required=False).get_css_classes(
+                "title", _("")
+            )
+            == []
+        )
 
-        def resolve_label() -> str:
-            calls["count"] += 1
-            return "Deferred"
+        trimmed = StrParam("Label", required=False, default=_("  New  "))
+        assert trimmed.resolve_default() == "New"
+        assert trimmed.docstring() == ": Optional[str] (default: New) - Label"
 
-        lazy_label = lazy(resolve_label, str)()
-        with mock.patch.object(apps, "ready", False):
+        blank_none = StrParam(
+            "Note", required=False, default=_("   "), empty_value=None
+        )
+        assert blank_none.resolve_default() is None
+        assert "(default:" not in blank_none.docstring()
+        row = ParamTableRowData.from_raw(("note", blank_none))
+        assert row.has_default is False
 
-            class ImportTimeBadge(TagComponent):
-                template_format_str = "<span>{label}</span>"
-                label = StrParam("Label", default=lazy_label)
+        choices_param = TextChoicesParam(
+            _ArticleStatus, required=False, default=_("draft")
+        )
+        assert choices_param.resolve_default() is _ArticleStatus.DRAFT
 
-        assert calls["count"] == 0
-        assert ImportTimeBadge().label == "Deferred"
-        assert calls["count"] == 1
+        class LazyMetaBadge(TagComponent):
+            template_format_str = "<span>{label}</span>"
+            label = StrParam("Label", required=False, default=_("  New  "))
+            note = StrParam("Note", required=False, default=_("   "), empty_value=None)
+            status = TextChoicesParam(
+                _ArticleStatus, required=False, default=_("draft")
+            )
+
+        info = ComponentInfo(
+            component_class=LazyMetaBadge,
+            name="lazy_meta_badge",
+            app_label="test_app",
+            relative_path="lazy_meta_badge",
+        )
+        info.__dict__["gallery_config"] = GalleryConfig(
+            canvas_template="<span>{{ label }}|{{ note|default:'empty' }}|{{ status.label }}</span>"
+        )
+        spec_note = ParamSpecData.from_param(LazyMetaBadge.note)
+        assert spec_note.default is None
+        assert ParamTableRowData.from_raw(("note", spec_note)).has_default is False
+        assert ParamSpecData.from_param(LazyMetaBadge.status).default is (
+            _ArticleStatus.DRAFT
+        )
+
+        serialized = ComponentListSerializer([info]).data[0]["parameters"]
+        assert serialized["label"]["default"] == "New"
+        assert serialized["note"]["default"] is None
+        assert serialized["status"]["default"] == "draft"
+
+        sig = generate_tag_signature(LazyMetaBadge)
+        assert 'label="New"' in sig.maximal
+        assert 'note="bar"' in sig.maximal
+        assert 'note="   "' not in sig.maximal
+
+        form_cls = build_component_form(LazyMetaBadge)
+        bound = form_cls(data={"label": "New"})
+        assert bound.is_valid()
+        usage = generate_signature_usage(
+            bound,
+            {"label": "New"},
+            LazyMetaBadge.get_params(),
+            LazyMetaBadge,
+            info,
+        )
+        assert usage is not None
+        assert "label=" not in usage.minimal
+
+        registry = ComponentRegistry()
+        registry._components.append(info)
+        rendered = canvas_service.render_component(
+            CanvasSpec(component_name=info.qualified_name),
+            registry,
+            raise_errors=True,
+        )
+        assert rendered.strip() == "<span>New|empty|Draft Article</span>"
 
     def test_preserves_safe_string_for_lazy_safe_values(self):
         class SafeBadge(TagComponent):

@@ -13,7 +13,11 @@ from dj_design_system.exceptions import (
     ComponentDoesNotExist,
     MultipleComponentsFound,
 )
-from dj_design_system.parameters.base import format_type_name, is_dataclass_instance
+from dj_design_system.parameters.base import (
+    format_type_name,
+    is_dataclass_instance,
+    resolve_param_default,
+)
 from dj_design_system.services.canvas import coerce_single, resolve_component
 from dj_design_system.services.registry import ComponentRegistry
 
@@ -111,7 +115,7 @@ class ComponentListSerializer:
             parameters[param_name] = {
                 "type": type_label,
                 "required": getattr(spec, "required", True),
-                "default": self.serialize_default(getattr(spec, "default", None)),
+                "default": self.serialize_default(resolve_param_default(spec=spec)),
                 "default_factory": factory_name,
                 "choices": self.serialize_choices(getattr(spec, "choices", None)),
                 "description": str(getattr(spec, "description", "")),
