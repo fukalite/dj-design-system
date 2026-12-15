@@ -4,6 +4,7 @@ import dataclasses
 import types
 import typing
 from collections.abc import Mapping, Sequence
+from enum import Enum
 from typing import Any, ClassVar, Unpack
 
 from dj_design_system.parameters.base import (
@@ -11,7 +12,11 @@ from dj_design_system.parameters.base import (
     BaseParamKwargs,
     parse_json_wire_value,
     serialize_json_value,
+    should_omit_attr_value,
 )
+
+
+DataAttrSpec = str | tuple[str, str]
 
 
 def is_dataclass_type(candidate: Any) -> bool:
@@ -183,16 +188,100 @@ def reconstruct_dataclass(dataclass_type: type[Any], data: Any) -> Any:
     return dataclass_type(**reconstructed_kwargs)
 
 
+def _is_allowed_dataclass_attr(
+    *,
+    dataclass_type: type[Any],
+    attr_name: str,
+    field_names: frozenset[str],
+) -> bool:
+    """Return True when attr_name is a dataclass field or a @property on dataclass_type."""
+    if attr_name in field_names:
+        return True
+    return isinstance(getattr(dataclass_type, attr_name, None), property)
+
+
+def _normalise_data_attr_entries(
+    *,
+    entries: Sequence[DataAttrSpec],
+    config_name: str,
+    dataclass_type: type[Any],
+    field_names: frozenset[str],
+) -> tuple[tuple[str, str], ...]:
+    """Validate and normalise declarative data-attribute mappings to (field_name, attr_slug)."""
+    if isinstance(entries, (str, bytes, bytearray)) or not isinstance(
+        entries, Sequence
+    ):
+        raise TypeError(
+            f"{config_name} must be a sequence of field names or "
+            f"(field_name, attr_name) tuples, got {type(entries).__name__}."
+        )
+
+    normalised: list[tuple[str, str]] = []
+    for item in entries:
+        if isinstance(item, str):
+            raw_field, raw_attr = item, item
+        elif isinstance(item, tuple) and len(item) == 2:
+            raw_field, raw_attr = item
+            if not isinstance(raw_field, str) or not isinstance(raw_attr, str):
+                raise TypeError(
+                    f"{config_name} tuple entries must contain two strings, got {item!r}."
+                )
+        else:
+            raise TypeError(
+                f"{config_name} entries must be field name strings or "
+                f"(field_name, attr_name) tuples, got {item!r}."
+            )
+
+        field_name = raw_field.strip()
+        attr_name = raw_attr.strip()
+        if not field_name or not attr_name:
+            raise ValueError(f"{config_name} entries must not contain blank names.")
+
+        if not _is_allowed_dataclass_attr(
+            dataclass_type=dataclass_type,
+            attr_name=field_name,
+            field_names=field_names,
+        ):
+            raise ValueError(
+                f"DataclassParam {config_name} references '{field_name}', "
+                f"which is not a field or property on {dataclass_type.__name__}."
+            )
+
+        normalised.append((field_name, attr_name.replace("_", "-")))
+    return tuple(normalised)
+
+
+def _validate_data_attr_prefix(*, prefix: str | bool | None) -> str | bool | None:
+    """Validate optional data_attr_prefix and normalise underscores to hyphens."""
+    if prefix is None or isinstance(prefix, bool):
+        return prefix
+    if isinstance(prefix, str):
+        cleaned = prefix.strip().replace("_", "-")
+        if not cleaned:
+            raise ValueError("data_attr_prefix must not be blank.")
+        return cleaned
+    raise TypeError(
+        f"data_attr_prefix must be str, bool, or None, got {type(prefix).__name__}."
+    )
+
+
 class DataclassParam(BaseParam):
     """Parameter accepting strict instances of a declared dataclass type."""
 
     is_structured: ClassVar[bool] = True
     dataclass_type: type[Any]
+    bool_data_attrs: tuple[tuple[str, str], ...]
+    str_data_attrs: tuple[tuple[str, str], ...]
+    data_attr_prefix: str | bool | None
 
     def __init__(
         self,
         dataclass_type: type[Any],
         description: str | None = None,
+        *,
+        bool_data_attrs: Sequence[DataAttrSpec] = (),
+        str_data_attrs: Sequence[DataAttrSpec] = (),
+        data_attr_prefix: str | bool | None = None,
         **kwargs: Unpack[BaseParamKwargs],
     ) -> None:
         if not is_dataclass_type(dataclass_type):
@@ -200,9 +289,70 @@ class DataclassParam(BaseParam):
                 "Expected a dataclass type for DataclassParam "
                 f"but got {dataclass_type!r}."
             )
+        field_names = frozenset(f.name for f in dataclasses.fields(dataclass_type))
+        normalised_bool = _normalise_data_attr_entries(
+            entries=bool_data_attrs,
+            config_name="bool_data_attrs",
+            dataclass_type=dataclass_type,
+            field_names=field_names,
+        )
+        normalised_str = _normalise_data_attr_entries(
+            entries=str_data_attrs,
+            config_name="str_data_attrs",
+            dataclass_type=dataclass_type,
+            field_names=field_names,
+        )
+        seen_attrs: set[str] = set()
+        for _, attr_slug in (*normalised_bool, *normalised_str):
+            if attr_slug in seen_attrs:
+                raise ValueError(
+                    "DataclassParam maps multiple fields to duplicate "
+                    f"data attribute '{attr_slug}'."
+                )
+            seen_attrs.add(attr_slug)
+
         self.dataclass_type = dataclass_type
         self.type = dataclass_type
+        self.bool_data_attrs = normalised_bool
+        self.str_data_attrs = normalised_str
+        self.data_attr_prefix = _validate_data_attr_prefix(prefix=data_attr_prefix)
         super().__init__(description=description, **kwargs)
+
+    def _resolve_data_attr_name(self, *, param_name: str, attr_slug: str) -> str:
+        if self.data_attr_prefix is True:
+            prefix = param_name.replace("_", "-")
+            return f"data-{prefix}-{attr_slug}"
+        if isinstance(self.data_attr_prefix, str):
+            return f"data-{self.data_attr_prefix}-{attr_slug}"
+        return f"data-{attr_slug}"
+
+    def get_html_attributes(self, param_name: str, value: Any) -> dict[str, Any]:
+        """Generate HTML attributes from base kwargs and declarative dataclass field mappings."""
+        if value is None:
+            return {}
+
+        attrs: dict[str, Any] = super().get_html_attributes(param_name, value)
+        for field_name, attr_slug in self.bool_data_attrs:
+            raw = getattr(value, field_name, None)
+            if raw is None:
+                continue
+            attr_key = self._resolve_data_attr_name(
+                param_name=param_name, attr_slug=attr_slug
+            )
+            attrs[attr_key] = bool(raw)
+
+        for field_name, attr_slug in self.str_data_attrs:
+            raw = getattr(value, field_name, None)
+            if isinstance(raw, Enum):
+                raw = raw.value
+            if should_omit_attr_value(raw, allow_empty_attr=self.allow_empty_attr):
+                continue
+            attr_key = self._resolve_data_attr_name(
+                param_name=param_name, attr_slug=attr_slug
+            )
+            attrs[attr_key] = raw
+
+        return attrs
 
     def _serialize_value(self, value: Any) -> str:
         """Encode a dataclass instance to a JSON object string."""

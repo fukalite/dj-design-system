@@ -2281,6 +2281,149 @@ class TestDataclassParamAndReconstruction:
         with pytest.raises(TypeError, match="Expected _AddressData but got dict"):
             req_param.serialize({"city": "London"})
 
+    def test_dataclass_param_declarative_data_attrs_prefix_and_none_omission(self):
+        class _Density(Enum):
+            COMPACT = "compact"
+            COMFORTABLE = "comfortable"
+
+        @dataclass(frozen=True)
+        class _DisplayOptions:
+            compact: bool | None = None
+            is_elevated: bool | None = None
+            density: _Density | str | None = None
+            columns: int | None = None
+
+            @property
+            def has_density(self) -> bool:
+                return self.density is not None
+
+        class _CardWithOptions(TagComponent):
+            template_format_str = "<div {attrs}></div>"
+            display_opts = DataclassParam(
+                _DisplayOptions,
+                "Display options",
+                required=False,
+                bool_data_attrs=(
+                    "compact",
+                    ("is_elevated", "elevated"),
+                    "has_density",
+                ),
+                str_data_attrs=("density", ("columns", "col_count")),
+                data_attr_prefix="display",
+                attr_style="string",
+            )
+
+        assert (
+            _CardWithOptions.display_opts.get_html_attributes("display_opts", None)
+            == {}
+        )
+        none_ctx = _CardWithOptions(display_opts=None).get_context()
+        assert none_ctx["attrs"] == ""
+        assert "display_opts_attr" not in none_ctx
+
+        partial = _DisplayOptions(
+            compact=True,
+            is_elevated=None,
+            density=_Density.COMPACT,
+            columns=0,
+        )
+        attrs = _CardWithOptions.display_opts.get_html_attributes(
+            "display_opts", partial
+        )
+        assert attrs == {
+            "data-display-compact": True,
+            "data-display-has-density": True,
+            "data-display-density": "compact",
+            "data-display-col-count": 0,
+        }
+        ctx = _CardWithOptions(display_opts=partial).get_context()
+        assert 'data-display-compact="true"' in ctx["display_opts_attr"]
+        assert "data-display-elevated" not in ctx["display_opts_attr"]
+        assert 'data-display-density="compact"' in ctx["display_opts_attr"]
+        assert 'data-display-col-count="0"' in ctx["display_opts_attr"]
+
+    def test_dataclass_param_data_attr_prefix_modes_attr_style_and_allow_empty(self):
+        @dataclass(frozen=True)
+        class _PanelOptions:
+            compact: bool | None = None
+            note: str | None = None
+
+            def __str__(self) -> str:
+                return "panel"
+
+        class _BoolStylePanel(TagComponent):
+            template_format_str = "<section {attrs}></section>"
+            panel_cfg = DataclassParam(
+                _PanelOptions,
+                bool_data_attrs=("compact",),
+                str_data_attrs=("note",),
+                data_attr_prefix=True,
+                attr="aria-label",
+                attr_style="boolean",
+                allow_empty_attr=True,
+            )
+
+        enabled = _PanelOptions(compact=True, note="")
+        enabled_ctx = _BoolStylePanel(panel_cfg=enabled).get_context()
+        assert (
+            enabled_ctx["panel_cfg_attr"]
+            == 'aria-label="panel" data-panel-cfg-compact data-panel-cfg-note=""'
+        )
+
+        disabled = _PanelOptions(compact=False, note=None)
+        disabled_ctx = _BoolStylePanel(panel_cfg=disabled).get_context()
+        assert disabled_ctx["panel_cfg_attr"] == 'aria-label="panel"'
+
+        unprefixed = DataclassParam(
+            _PanelOptions,
+            bool_data_attrs=("compact",),
+            str_data_attrs=("note",),
+            data_attr_prefix=False,
+        )
+        assert unprefixed.get_html_attributes(
+            "panel_cfg", _PanelOptions(compact=False, note="  ")
+        ) == {"data-compact": False}
+
+        underscored_prefix = DataclassParam(
+            _PanelOptions,
+            bool_data_attrs=("compact",),
+            data_attr_prefix="card_ui",
+        )
+        assert underscored_prefix.get_html_attributes(
+            "panel_cfg", _PanelOptions(compact=True)
+        ) == {"data-card-ui-compact": True}
+
+    def test_dataclass_param_data_attrs_init_validation(self):
+        @dataclass(frozen=True)
+        class _Opts:
+            compact: bool | None = None
+            density: str | None = None
+
+        with pytest.raises(TypeError, match="bool_data_attrs must be a sequence"):
+            DataclassParam(_Opts, bool_data_attrs="compact")
+        with pytest.raises(TypeError, match="str_data_attrs entries must be"):
+            DataclassParam(_Opts, str_data_attrs=[("density", "a", "b")])  # type: ignore[list-item]
+        with pytest.raises(TypeError, match="tuple entries must contain two strings"):
+            DataclassParam(_Opts, bool_data_attrs=[("compact", 1)])  # type: ignore[list-item]
+        with pytest.raises(ValueError, match="must not contain blank names"):
+            DataclassParam(_Opts, bool_data_attrs=[("compact", "   ")])
+        with pytest.raises(
+            ValueError, match="references 'missing', which is not a field or property"
+        ):
+            DataclassParam(_Opts, bool_data_attrs=("missing",))
+        with pytest.raises(ValueError, match="data_attr_prefix must not be blank"):
+            DataclassParam(_Opts, data_attr_prefix="   ")
+        with pytest.raises(
+            TypeError, match="data_attr_prefix must be str, bool, or None"
+        ):
+            DataclassParam(_Opts, data_attr_prefix=123)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="duplicate data attribute 'mode'"):
+            DataclassParam(
+                _Opts,
+                bool_data_attrs=(("compact", "mode"),),
+                str_data_attrs=(("density", "mode"),),
+            )
+
 
 class _ColorEnum(Enum):
     RED = 1
