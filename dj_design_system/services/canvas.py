@@ -59,7 +59,6 @@ __all__ = [
     "merge_variant_params",
     "get_component_media",
     "build_canvas_url",
-    "build_canvas_url_for_component",
     "resolve_component",
     "coerce_single",
     "serialize_param_value",
@@ -469,28 +468,59 @@ RESERVED_CANVAS_PARAMS = frozenset(
 )
 
 
-def build_canvas_url_for_component(
-    *,
+def build_canvas_url(
     spec: CanvasSpec,
     base_url: str,
-    component_class: type[Any] | None = None,
+    registry: ComponentRegistry | None = None,
     mode: str | None = None,
     theme: str | None = None,
     color_scheme: ColorScheme | str | None = None,
+    *,
+    component_class: type[BaseComponent] | None = None,
     **extra_query: Any,
 ) -> str:
-    """Build a canvas iframe URL using an already-resolved component class."""
-    query: dict[str, Any] = {}
+    """Build a URL for the canvas iframe view from a ``CanvasSpec``.
 
+    ``InstanceParam`` entries are omitted from the query string so the canvas
+    loads live Python objects from the variant server-side. Core canvas control
+    keys (``RESERVED_CANVAS_PARAMS``) and ``extra_query`` always take priority
+    over component parameter names to prevent shadowing.
+
+    Pass ``component_class`` when already resolved (for example, from a
+    ``ComponentInfo``) to avoid a registry lookup; cannot be combined with
+    ``registry``.
+    """
+    if component_class is not None:
+        if registry is not None:
+            raise ValueError("Cannot specify both 'registry' and 'component_class'.")
+        if not isinstance(component_class, type):
+            raise TypeError(
+                f"Expected a component class for component_class but got {type(component_class).__name__}."
+            )
+        resolved_class: type[Any] | None = component_class
+    else:
+        resolved_class = None
+        try:
+            target_registry = registry if registry is not None else component_registry
+            info = resolve_component(spec.component_name, target_registry)
+            resolved_class = info.component_class
+        except Exception as exc:
+            logger.debug(
+                "Could not resolve component '%s': %s",
+                spec.component_name,
+                exc,
+            )
+
+    query: dict[str, Any] = {}
     positional_arg_names: list[str] = []
     param_specs: dict[str, BaseParam] = {}
     skipped: set[str] = set()
-    if isinstance(component_class, type):
-        if hasattr(component_class, "get_positional_args"):
-            positional_arg_names = component_class.get_positional_args()
-        if hasattr(component_class, "get_params"):
-            param_specs = component_class.get_params()
-            skipped = instance_param_names(component_class)
+    if resolved_class is not None:
+        if hasattr(resolved_class, "get_positional_args"):
+            positional_arg_names = resolved_class.get_positional_args()
+        if hasattr(resolved_class, "get_params"):
+            param_specs = resolved_class.get_params()
+            skipped = instance_param_names(resolved_class)
 
     for i, value in enumerate(spec.positional_args):
         if i < len(positional_arg_names):
@@ -537,39 +567,6 @@ def build_canvas_url_for_component(
     return f"{base_url}{sep}{query_str}"
 
 
-def build_canvas_url(
-    spec: CanvasSpec,
-    base_url: str,
-    registry: ComponentRegistry | None = None,
-    mode: str | None = None,
-    theme: str | None = None,
-    color_scheme: ColorScheme | str | None = None,
-    **extra_query: Any,
-) -> str:
-    """Build a URL for the canvas iframe view from a ``CanvasSpec``."""
-    component_class: type[Any] | None = None
-    try:
-        target_registry = registry if registry is not None else component_registry
-        info = resolve_component(spec.component_name, target_registry)
-        component_class = info.component_class
-    except Exception as exc:
-        logger.debug(
-            "Could not resolve component '%s' or its positional args: %s",
-            spec.component_name,
-            exc,
-        )
-
-    return build_canvas_url_for_component(
-        spec=spec,
-        base_url=base_url,
-        component_class=component_class,
-        mode=mode,
-        theme=theme,
-        color_scheme=color_scheme,
-        **extra_query,
-    )
-
-
 def resolve_component(name: str, registry: ComponentRegistry) -> ComponentInfo:
     """Look up a component by name, raising ``ValueError`` on failure."""
     try:
@@ -592,26 +589,23 @@ def resolve_component(name: str, registry: ComponentRegistry) -> ComponentInfo:
 
 def _coerce_params(
     raw_params: dict[str, str],
-    param_specs: dict,
+    param_specs: dict[str, BaseParam],
     positional_arg_names: list[str],
-) -> tuple[tuple, dict]:
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
     """Coerce string GET values to the types declared by param specs."""
-    positional_args: list = []
-    keyword_params: dict = {}
-
+    coerced_by_name: dict[str, Any] = {}
     for key, raw_value in raw_params.items():
         if key not in param_specs:
             continue
+        coerced_by_name[key] = coerce_single(key, raw_value, param_specs[key])
 
-        spec = param_specs[key]
-        coerced = coerce_single(key, raw_value, spec)
+    positional_args: list[Any] = []
+    for arg_name in positional_arg_names:
+        if arg_name not in coerced_by_name:
+            break
+        positional_args.append(coerced_by_name.pop(arg_name))
 
-        if key in positional_arg_names:
-            positional_args.append(coerced)
-        else:
-            keyword_params[key] = coerced
-
-    return tuple(positional_args), keyword_params
+    return tuple(positional_args), coerced_by_name
 
 
 def coerce_single(key: str, raw_value: Any, spec: Any) -> object:
