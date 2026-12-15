@@ -15,6 +15,7 @@ from django.test import override_settings
 from dj_design_system.config import (
     AppSettings,
     DesignSystemSettings,
+    DirectorySettings,
     GallerySettings,
 )
 from dj_design_system.services import config as config_service
@@ -108,6 +109,31 @@ class TestExecEquivalenceGolden:
         assert "DesignSystemSettings()" in minimal
         assert "name='Django Design System'" in verbose
         assert "gallery=GallerySettings(" in verbose
+
+    def test_emits_directory_allow_missing_when_set_or_including_defaults(self) -> None:
+        cfg = DesignSystemSettings(
+            apps={
+                "demo_components": AppSettings(
+                    directories={
+                        "beta": DirectorySettings(prefix="beta", allow_missing=True),
+                        "cards": DirectorySettings(prefix="cards"),
+                    }
+                )
+            }
+        )
+        rendered = settings_migration.render_project_settings(
+            config=cfg,
+            include_defaults=False,
+            format_with_ruff=False,
+        )
+        verbose = settings_migration.render_project_settings(
+            config=cfg,
+            include_defaults=True,
+            format_with_ruff=False,
+        )
+        assert "allow_missing=True" in rendered
+        assert "allow_missing=False" not in rendered
+        assert "allow_missing=False" in verbose
 
 
 class TestAstManualHints:

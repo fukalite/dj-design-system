@@ -291,6 +291,7 @@ class DirectorySettings:
     promote_to_app: bool = False
     order: int | None = None
     nav_order: Sequence[NodeType | str] | str | None = None
+    allow_missing: bool = False
 
     def __post_init__(self) -> None:
         _validate_optional_str(value=self.prefix, field_name="prefix")
@@ -298,6 +299,7 @@ class DirectorySettings:
         _validate_optional_str(value=self.label, field_name="label")
         _validate_bool(value=self.promote_to_app, field_name="promote_to_app")
         _validate_int(value=self.order, field_name="order", allow_none=True)
+        _validate_bool(value=self.allow_missing, field_name="allow_missing")
         if self.nav_order is not None:
             object.__setattr__(
                 self,

@@ -313,13 +313,18 @@ def _check_app_settings(
             app_path = getattr(installed_configs[app_label], "path", None)
             if app_path:
                 components_root = Path(app_path) / "components"
-                for dir_path in sorted(resolved.directories.keys()):
+                for dir_path, dir_cfg in sorted(resolved.directories.items()):
+                    if dir_cfg.allow_missing:
+                        continue
                     target = components_root.joinpath(*dir_path.split("."))
                     if not target.is_dir():
                         messages.append(
                             checks.Warning(
                                 f"Configured directory '{dir_path}' in app '{app_label}' does not exist under '{components_root}'.",
-                                hint="Verify the dotted path matches a subfolder under the app's components/ directory.",
+                                hint=(
+                                    "Verify the dotted path matches a subfolder under the app's components/ directory, "
+                                    "or set allow_missing=True on DirectorySettings if the directory is intentionally absent."
+                                ),
                                 id="dj_design_system.W007",
                             )
                         )

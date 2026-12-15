@@ -345,4 +345,35 @@ class TestTypedSettingsSystemChecks:
             mock.patch.object(apps, "get_app_config", return_value=fake_app),
         ):
             messages = check_design_system_settings()
-        assert any(m.id == "dj_design_system.W007" for m in messages)
+        w007 = [m for m in messages if m.id == "dj_design_system.W007"]
+        assert len(w007) == 1
+        assert w007[0].hint is not None
+        assert "allow_missing=True" in w007[0].hint
+
+    def test_w007_suppressed_only_for_allow_missing_entries(self, tmp_path) -> None:
+        (tmp_path / "components").mkdir()
+        fake_app = SimpleNamespace(
+            label="dir_app",
+            path=str(tmp_path),
+            design_system=AppSettings(
+                directories={
+                    "planned.beta": DirectorySettings(
+                        prefix="beta",
+                        label="Beta",
+                        promote_to_app=True,
+                        allow_missing=True,
+                    ),
+                    "typo.folder": DirectorySettings(label="Typo"),
+                }
+            ),
+        )
+        with (
+            override_settings(DJ_DESIGN_SYSTEM=DesignSystemSettings()),
+            mock.patch.object(apps, "get_app_configs", return_value=[fake_app]),
+            mock.patch.object(apps, "get_app_config", return_value=fake_app),
+        ):
+            messages = check_design_system_settings()
+        w007 = [m for m in messages if m.id == "dj_design_system.W007"]
+        assert len(w007) == 1
+        assert "typo.folder" in w007[0].msg
+        assert "planned.beta" not in w007[0].msg

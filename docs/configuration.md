@@ -273,7 +273,7 @@ Run `python manage.py check --tag dj_design_system` to validate configuration pr
 | `W004` | Warning | `default_theme`, `default_ui_theme`, or `default_background` is missing from its mapping. |
 | `W005` | Warning | `Theme.canvas_background` or `DarkModeConfig.canvas_background` slug is not in `canvas.backgrounds`. |
 | `W006` | Warning | `AppSettings.themes` references an unknown theme slug or is empty `()`. |
-| `W007` | Warning | Configured `AppSettings.directories` path does not exist under the app's `components/` folder. |
+| `W007` | Warning | Configured `AppSettings.directories` path does not exist under the app's `components/` folder (set `DirectorySettings(allow_missing=True)` to opt out per entry). |
 | `W010`–`W012` | Warning | Legacy flat `DJ_DESIGN_SYSTEM` dict (`W010`), `COMPONENT_NAMESPACES` (`W011`), or unknown legacy dict key with closest-match hint (`W012`). |
 
 ---

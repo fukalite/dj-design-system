@@ -51,6 +51,7 @@ class ResolvedDirectorySettings:
     promote_to_app: bool = False
     order: int | None = None
     nav_order: NavOrderSpec | None = None
+    allow_missing: bool = False
 
 
 @dataclass(frozen=True)
@@ -483,6 +484,7 @@ def _merge_directories(
                 promote_to_app=entry.promote_to_app,
                 order=entry.order,
                 nav_order=_as_nav_order(entry.nav_order),
+                allow_missing=entry.allow_missing,
             )
             for path, entry in merged.items()
         }

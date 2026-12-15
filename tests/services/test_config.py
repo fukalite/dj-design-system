@@ -78,7 +78,11 @@ class TestFourTierAppResolution:
                 js=("syn/base.js",),
                 canvas_html_attrs={"body": {"class": "syn-body", "data-a": "1"}},
                 directories={
-                    "cards": DirectorySettings(prefix="syn_cards", label="Cards"),
+                    "cards": DirectorySettings(
+                        prefix="syn_cards",
+                        label="Cards",
+                        allow_missing=True,
+                    ),
                 },
             ),
         )
@@ -103,6 +107,7 @@ class TestFourTierAppResolution:
             "body": {"class": "syn-body", "data-a": "1"}
         }
         assert "cards" in resolved.directories
+        assert resolved.directories["cards"].allow_missing is True
 
     def test_project_override_merges_extra_css_tombstones_and_directories(self) -> None:
         app_cfg = SimpleNamespace(
@@ -157,6 +162,7 @@ class TestFourTierAppResolution:
         assert "data-x" not in resolved.canvas_html_attrs["body"]
         assert resolved.canvas_html_attrs["body"]["data-y"] == "2"
         assert "cards" in resolved.directories
+        assert resolved.directories["cards"].allow_missing is False
         assert "forms" in resolved.directories
         assert "legacy" not in resolved.directories
 
