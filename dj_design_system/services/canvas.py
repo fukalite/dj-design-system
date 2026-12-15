@@ -525,24 +525,26 @@ def build_canvas_url(
     for i, value in enumerate(spec.positional_args):
         if i < len(positional_arg_names):
             name = positional_arg_names[i]
+            param_spec = param_specs.get(name)
             if (
                 name not in RESERVED_CANVAS_PARAMS
                 and name not in extra_query
                 and name not in skipped
-            ):
-                query[name] = serialize_param_value(
-                    value=value, param_spec=param_specs.get(name)
+                and not (
+                    value is None and param_spec is not None and param_spec.required
                 )
+            ):
+                query[name] = serialize_param_value(value=value, param_spec=param_spec)
 
     for key, value in spec.params.items():
+        param_spec = param_specs.get(key)
         if (
             key not in RESERVED_CANVAS_PARAMS
             and key not in extra_query
             and key not in skipped
+            and not (value is None and param_spec is not None and param_spec.required)
         ):
-            query[key] = serialize_param_value(
-                value=value, param_spec=param_specs.get(key)
-            )
+            query[key] = serialize_param_value(value=value, param_spec=param_spec)
 
     query["component"] = spec.component_name
     if spec.variant:

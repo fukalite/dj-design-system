@@ -29,6 +29,7 @@ from dj_design_system.parameters import (
     TextChoicesParam,
     TimeParam,
     URLParam,
+    UserParam,
     UUIDParam,
 )
 from dj_design_system.parameters.base import BaseParam
@@ -38,6 +39,7 @@ from dj_design_system.services.tag_signature import (
     generate_usage_examples,
 )
 from dj_design_system.slots import Slot
+from dj_design_system.types import DocVariantConfig, DocVariantStrategy
 
 
 class SimpleTagComponent(TagComponent):
@@ -1088,3 +1090,195 @@ class TestParamTemplateFormattingHook:
             },
         )
         assert "starts_at=starts_at" in current.minimal
+
+
+class TestCallableVariantKwargs:
+    @pytest.mark.django_db
+    def test_explicit_doc_variant_resolves_model_and_str_callables_once(
+        self, register_gallery_component
+    ):
+        User = get_user_model()
+        user = User.objects.create(username="callable_doc_user")
+        calls = {"user": 0, "text": 0}
+
+        def get_active_user():
+            calls["user"] += 1
+            return user
+
+        def get_badge_text():
+            calls["text"] += 1
+            return "Pending Tasks (42)"
+
+        class UserBadge(TagComponent):
+            template_format_str = "<span>{user}: {text}</span>"
+            user = UserParam("Active user")
+            text = StrParam("Badge text")
+
+            class Meta:
+                positional_args = ["user"]
+
+        register_gallery_component(
+            UserBadge,
+            "user_badge",
+            GalleryConfig(
+                doc_variants=["active_user"],
+                variants=[
+                    Variant(
+                        name="active_user",
+                        label="Active User",
+                        kwargs={"user": get_active_user, "text": get_badge_text},
+                    ),
+                ],
+            ),
+        )
+
+        examples = generate_usage_examples(component_class=UserBadge)
+        assert len(examples) == 1
+        example = examples[0]
+        assert example.code == '{% user_badge user text="Pending Tasks (42)" %}'
+        assert example.spec.positional_args == (user,)
+        assert example.spec.params == {"text": "Pending Tasks (42)"}
+        assert example.spec.variant == "active_user"
+        assert calls == {"user": 1, "text": 1}
+
+    @pytest.mark.django_db
+    def test_gallery_parameter_code_preserved_with_callables(
+        self, register_gallery_component
+    ):
+        User = get_user_model()
+        user = User.objects.create(username="wrapped_callable_user")
+        calls = {"wrapped": 0, "returning": 0}
+
+        def fetch_user():
+            calls["wrapped"] += 1
+            return user
+
+        def build_param():
+            calls["returning"] += 1
+            return GalleryParameter(value="Dynamic label", code="badge_label")
+
+        class WrappedCard(TagComponent):
+            template_format_str = "<span>{user}: {label}</span>"
+            user = UserParam("User")
+            label = StrParam("Label")
+
+        register_gallery_component(
+            WrappedCard,
+            "wrapped_card",
+            GalleryConfig(
+                doc_variants=["wrapped"],
+                variants=[
+                    Variant(
+                        name="wrapped",
+                        kwargs={
+                            "user": GalleryParameter(
+                                value=fetch_user, code="request.user"
+                            ),
+                            "label": build_param,
+                        },
+                    ),
+                ],
+            ),
+        )
+
+        examples = generate_usage_examples(component_class=WrappedCard)
+        assert len(examples) == 1
+        example = examples[0]
+        assert "user=request.user" in example.code
+        assert "label=badge_label" in example.code
+        assert example.spec.params == {"user": user, "label": "Dynamic label"}
+        assert calls == {"wrapped": 1, "returning": 1}
+
+    def test_param_defaults_doc_variant_kwargs_content_and_slots_resolve_once(
+        self, register_gallery_component
+    ):
+        calls = {"title": 0, "slot": 0, "content": 0}
+
+        def get_title():
+            calls["title"] += 1
+            return "Dynamic Card"
+
+        def get_body_slot():
+            calls["slot"] += 1
+            return "<p>Dynamic slot body</p>"
+
+        def get_content():
+            calls["content"] += 1
+            return "<p>Dynamic block body</p>"
+
+        class DynamicSlotCard(BlockComponent):
+            title = StrParam("Title")
+            template_format_str = "<div><h1>{title}</h1>{slot_body}</div>"
+
+            class Meta:
+                slots = {"body": Slot(required=True)}
+
+        register_gallery_component(
+            DynamicSlotCard,
+            "dynamic_slot_card",
+            GalleryConfig(
+                param_defaults={"slot__body": get_body_slot},
+                doc_variants=[
+                    DocVariantConfig(
+                        key="minimal",
+                        name="basic",
+                        label="Minimal",
+                        strategy=DocVariantStrategy.MINIMAL,
+                        kwargs={"title": get_title},
+                    )
+                ],
+            ),
+        )
+
+        slot_examples = generate_usage_examples(component_class=DynamicSlotCard)
+        assert len(slot_examples) == 1
+        assert 'title="Dynamic Card"' in slot_examples[0].code
+        assert "<p>Dynamic slot body</p>" in slot_examples[0].code
+        assert slot_examples[0].spec.params["title"] == "Dynamic Card"
+        assert slot_examples[0].spec.params["slot__body"] == "<p>Dynamic slot body</p>"
+
+        class DynamicBox(BlockComponent):
+            template_format_str = "<div>{content}</div>"
+
+        register_gallery_component(
+            DynamicBox,
+            "dynamic_box",
+            GalleryConfig(
+                doc_variants=["filled"],
+                variants=[
+                    Variant(name="filled", kwargs={"content": get_content}),
+                ],
+            ),
+        )
+
+        box_examples = generate_usage_examples(component_class=DynamicBox)
+        assert len(box_examples) == 1
+        assert "<p>Dynamic block body</p>" in box_examples[0].code
+        assert box_examples[0].spec.params["content"] == "<p>Dynamic block body</p>"
+        assert calls == {"title": 1, "slot": 1, "content": 1}
+
+    @pytest.mark.django_db
+    def test_generate_current_tag_signature_resolves_callables(self):
+        User = get_user_model()
+        user = User.objects.create(username="current_sig_user")
+
+        class CurrentUserCard(TagComponent):
+            template_format_str = "<div>{user} {note}</div>"
+            user = UserParam("User")
+            note = StrParam("Note")
+
+            class Meta:
+                positional_args = ["user"]
+
+        sig = generate_current_tag_signature(
+            CurrentUserCard,
+            {
+                "user": lambda: user,
+                "note": GalleryParameter(
+                    value=lambda: "Resolved note", code="custom_note"
+                ),
+            },
+        )
+        assert sig.minimal == "{% current_user_card user note=custom_note %}"
+        assert sig.minimal_spec.positional_args == (user,)
+        assert sig.minimal_spec.params == {"note": "Resolved note"}
