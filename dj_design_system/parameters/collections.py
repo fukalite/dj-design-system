@@ -95,10 +95,7 @@ class DictParam(BaseParam):
     type = dict
     is_structured: ClassVar[bool] = True
 
-    def serialize(self, value: Any) -> str:
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
         return serialize_json_value(value)
 
     def deserialize(self, value: Any) -> Any:
@@ -139,11 +136,8 @@ class MappingParam(BaseParam):
     type = Mapping
     is_structured: ClassVar[bool] = True
 
-    def serialize(self, value: Any) -> str:
-        """Serialise a validated mapping to a JSON object string."""
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
+        """Encode a validated mapping to a JSON object string."""
         return serialize_json_value(dict(value))
 
     def deserialize(self, value: Any) -> Any:
@@ -276,11 +270,8 @@ class BaseCollectionParam(BaseParam):
             value, EXCLUDED_SEQUENCE_TYPES
         )
 
-    def serialize(self, value: Any) -> str:
-        """Serialise a validated collection to a JSON array string."""
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
+        """Encode a validated collection to a JSON array string."""
         items = list(value)
         self._validate_item_types(items)
         return serialize_json_value(items)
@@ -371,10 +362,7 @@ class JSONParam(BaseParam):
     type = (dict, list, str, int, float, bool)
     is_structured: ClassVar[bool] = True
 
-    def serialize(self, value: Any) -> str:
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
         return serialize_json_value(value)
 
     def deserialize(self, value: Any) -> Any:

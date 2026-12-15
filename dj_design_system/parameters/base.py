@@ -231,12 +231,17 @@ class BaseParam:
             return False
         return value is None or (isinstance(value, str) and not value.strip())
 
-    def serialize(self, value: Any) -> str:
-        """Serialise a typed Python value to its external string wire representation."""
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
+        """Encode a cleaned, type-validated Python value to its wire string."""
         return str(value)
+
+    def serialize(self, value: Any) -> str:
+        """Serialise a Python value to its external string wire representation."""
+        cleaned = self.clean(value)
+        if cleaned is None and not self.required:
+            return ""
+        self._validate_type(cleaned)
+        return self._serialize_value(cleaned)
 
     def deserialize(self, value: Any) -> Any:
         """Deserialise a wire string or JSON primitive into a Python value."""

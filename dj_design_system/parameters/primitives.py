@@ -23,10 +23,7 @@ class BoolParam(BaseParam):
 
     type = bool
 
-    def serialize(self, value: Any) -> str:
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
         return "true" if value else "false"
 
     def deserialize(self, value: Any) -> Any:

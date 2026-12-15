@@ -47,11 +47,8 @@ class EnumParam(BaseParam):
             return generate_str_css_class(unwrapped)
         return super().get_css_classes(param_name, value)
 
-    def serialize(self, value: Any) -> str:
-        """Serialise an Enum member using its underlying ``.value``."""
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
+        """Encode an Enum member using its underlying ``.value``."""
         return str(value.value)
 
     def deserialize(self, value: Any) -> Any:
@@ -167,10 +164,7 @@ class TextChoicesParam(StrParam):
         super()._validate_value(value)
         _validate_choices_member(value=value, choices_cls=self.choices_cls)
 
-    def serialize(self, value: Any) -> str:
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
         return str(value.value) if isinstance(value, Enum) else str(value)
 
     def deserialize(self, value: Any) -> Any:
@@ -235,10 +229,7 @@ class IntegerChoicesParam(IntParam):
         super()._validate_value(value)
         _validate_choices_member(value=value, choices_cls=self.choices_cls)
 
-    def serialize(self, value: Any) -> str:
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
         return str(value.value) if isinstance(value, Enum) else str(value)
 
     def deserialize(self, value: Any) -> Any:

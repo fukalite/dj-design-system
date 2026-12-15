@@ -21,6 +21,7 @@ from dj_design_system import parameters as parameters_module
 from dj_design_system.components import TagComponent
 from dj_design_system.data import ParamSpecData
 from dj_design_system.parameters import (
+    BaseParam,
     BoolParam,
     DataclassParam,
     DateParam,
@@ -1257,6 +1258,36 @@ class TestBaseParamCleanHook:
 
         with pytest.raises(TypeError, match="Expected str but got NoneType"):
             UpperComponent(code=None)
+
+    def test_serialize_runs_clean_before_type_validation(self):
+        class _CoercingDateParam(DateParam):
+            def clean(self, value: Any) -> Any:
+                if isinstance(value, str):
+                    return datetime.date.fromisoformat(value.strip())
+                return value
+
+        assert _UpperStrParam("Code").serialize("  alpha  ") == "ALPHA"
+        assert _CoercingDateParam("When").serialize(" 2026-12-15 ") == "2026-12-15"
+        assert (
+            JSONObjectParam("Options", required=False).serialize('{"speed": 2}')
+            == '{"speed": 2}'
+        )
+        assert JSONObjectParam("Options", required=False).serialize("   ") == ""
+        assert StrParam("Note", required=False, empty_value=None).serialize("   ") == ""
+        assert TextChoicesParam(_ArticleStatus).serialize("draft") == "draft"
+        assert IntegerChoicesParam(_TaskPriority).serialize(2) == "2"
+
+        with pytest.raises(TypeError, match="Expected str but got NoneType"):
+            _UpperStrParam("Code", required=True).serialize(None)
+
+    def test_custom_serialize_override_remains_compatible(self):
+        class _DirectSerializeParam(BaseParam):
+            type = str
+
+            def serialize(self, value: Any) -> str:
+                return f"custom:{value}"
+
+        assert _DirectSerializeParam("Custom").serialize("ok") == "custom:ok"
 
 
 class TestBaseParamInitValidation:

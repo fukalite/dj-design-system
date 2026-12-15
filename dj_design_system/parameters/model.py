@@ -150,11 +150,8 @@ class ModelParam(BaseParam):
                 f"Expected {model_class.__name__} instance but got {type(value)}."
             )
 
-    def serialize(self, value: Any) -> str:
-        """Serialise a validated model instance to its primary key string."""
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
+        """Encode a validated model instance to its primary key string."""
         return str(value.pk)
 
     def deserialize(self, value: Any) -> Any:
