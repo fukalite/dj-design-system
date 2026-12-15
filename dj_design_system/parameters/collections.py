@@ -208,7 +208,7 @@ class BaseCollectionParam(BaseParam):
             return f"{base_name}[{format_type_name(self.item_type)}]"
         return base_name
 
-    def _validate_item_types(self, value: Sequence[Any]) -> None:
+    def _validate_item_types(self, value: Iterable[Any]) -> None:
         if self.item_type is None:
             return
         expected = format_type_name(self.item_type)
@@ -218,6 +218,10 @@ class BaseCollectionParam(BaseParam):
                     f"Item at index {index}: expected {expected} "
                     f"but got {type(item).__name__}."
                 )
+
+    def _validate_type(self, value: Any) -> None:
+        super()._validate_type(value)
+        self._validate_item_types(value)
 
     def _validate_value(self, value: Any) -> None:
         count = len(value)
@@ -229,7 +233,6 @@ class BaseCollectionParam(BaseParam):
             raise ValueError(
                 f"Expected at most {self.max_items} items but got {count}."
             )
-        self._validate_item_types(value)
 
     def _deserialize_item(self, *, item: Any, index: int) -> Any:
         if self.item_type is not None and _item_matches_type(
@@ -272,9 +275,7 @@ class BaseCollectionParam(BaseParam):
 
     def _serialize_value(self, value: Any) -> str:
         """Encode a validated collection to a JSON array string."""
-        items = list(value)
-        self._validate_item_types(items)
-        return serialize_json_value(items)
+        return serialize_json_value(list(value))
 
     def deserialize(self, value: Any) -> Any:
         """Parse a JSON array string or collection and reconstruct typed elements."""

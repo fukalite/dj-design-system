@@ -1266,19 +1266,39 @@ class TestBaseParamCleanHook:
                     return datetime.date.fromisoformat(value.strip())
                 return value
 
+        class _NoneNormalisingStrParam(StrParam):
+            def clean(self, value: Any) -> Any:
+                if value == "EMPTY":
+                    return None
+                return super().clean(value)
+
+        class _BadCleanStrParam(StrParam):
+            def clean(self, value: Any) -> Any:
+                return 42
+
         assert _UpperStrParam("Code").serialize("  alpha  ") == "ALPHA"
         assert _CoercingDateParam("When").serialize(" 2026-12-15 ") == "2026-12-15"
         assert (
-            JSONObjectParam("Options", required=False).serialize('{"speed": 2}')
+            JSONObjectParam("Options", required=False).serialize('  {"speed":2}  ')
             == '{"speed": 2}'
         )
         assert JSONObjectParam("Options", required=False).serialize("   ") == ""
         assert StrParam("Note", required=False, empty_value=None).serialize("   ") == ""
-        assert TextChoicesParam(_ArticleStatus).serialize("draft") == "draft"
+        assert TextChoicesParam(_ArticleStatus).serialize("  draft  ") == "draft"
         assert IntegerChoicesParam(_TaskPriority).serialize(2) == "2"
 
+        with pytest.raises(ValueError, match="expected valid JSON"):
+            JSONObjectParam("Options", required=True).serialize("   ")
+        with pytest.raises(ValueError, match="expected valid JSON"):
+            JSONObjectParam("Options", required=False).serialize("not-json")
+        with pytest.raises(ValueError, match="expected JSON object"):
+            JSONObjectParam("Options", required=False).serialize("[1, 2]")
         with pytest.raises(TypeError, match="Expected str but got NoneType"):
             _UpperStrParam("Code", required=True).serialize(None)
+        with pytest.raises(TypeError, match="Expected str but got NoneType"):
+            _NoneNormalisingStrParam("Code", required=True).serialize("EMPTY")
+        with pytest.raises(TypeError, match="Expected str but got int"):
+            _BadCleanStrParam("Code").serialize("ok")
 
     def test_custom_serialize_override_remains_compatible(self):
         class _DirectSerializeParam(BaseParam):

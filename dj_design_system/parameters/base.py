@@ -105,9 +105,11 @@ def should_omit_attr_value(
 class BaseParam:
     """Descriptor defining a typed, validated component parameter.
 
-    Parameters own their lifecycle (``clean`` -> ``validate``), type label
-    (``type_name``), wire serialisation (``serialize`` / ``deserialize``), and
-    template snippet formatting (``format_for_template``). Custom subclasses
+    Parameters own their lifecycle (``clean`` -> ``validate`` / ``serialize``),
+    type label (``type_name``), wire serialisation (``serialize`` /
+    ``_serialize_value`` / ``deserialize``), and template snippet formatting
+    (``format_for_template``). Custom subclasses may override ``_serialize_value``
+    to customise wire encoding while preserving ``clean`` and type checks, and
     may optionally define ``get_form_field(self, name: str)`` to override
     sandbox form field construction.
     """
@@ -187,10 +189,11 @@ class BaseParam:
         return format_type_name(self.type)
 
     def clean(self, value: Any) -> Any:
-        """Normalise an incoming value prior to validation.
+        """Normalise an incoming value prior to validation and serialisation.
 
         Subclasses overriding ``clean`` should pass ``None`` through unchanged
-        (or raise explicitly) so ``validate`` enforces ``required=True``.
+        (or raise explicitly) so ``validate`` and ``serialize`` enforce
+        ``required=True``.
         """
         return value
 
@@ -236,7 +239,20 @@ class BaseParam:
         return str(value)
 
     def serialize(self, value: Any) -> str:
-        """Serialise a Python value to its external string wire representation."""
+        """Serialise a Python value to its external string wire representation.
+
+        Runs ``clean(value)``, returns ``""`` when the cleaned value is ``None``
+        on an optional parameter, enforces ``_validate_type(cleaned)`` (without
+        running domain bounds, choices, or custom validators from
+        ``validate()``), and delegates encoding to ``_serialize_value(cleaned)``.
+        Subclasses customising wire encoding should override
+        ``_serialize_value()`` so cleaning and type checks remain intact.
+
+        Raises:
+            TypeError: When the cleaned value does not match ``type`` (including
+                ``None`` on a required parameter).
+            ValueError: When ``clean()`` rejects a malformed input value.
+        """
         cleaned = self.clean(value)
         if cleaned is None and not self.required:
             return ""
