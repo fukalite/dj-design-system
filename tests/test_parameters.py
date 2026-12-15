@@ -7,15 +7,19 @@ from decimal import Decimal
 from enum import Enum
 from types import MappingProxyType
 from typing import Any, Optional
+from unittest import mock
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.files import File
 from django.core.files.images import ImageFile
 from django.core.validators import EmailValidator
 from django.db import models
+from django.utils.functional import Promise, lazy
 from django.utils.safestring import SafeString, mark_safe
+from django.utils.translation import gettext_lazy as _
 
 from dj_design_system import parameters as parameters_module
 from dj_design_system.components import TagComponent
@@ -1093,6 +1097,93 @@ class TestStrParamNormalisation:
         with pytest.warns(DeprecationWarning, match="StrCSSClassParam is deprecated"):
             param = StrCSSClassParam("Size", choices=[" sm ", "lg"])
         assert param.choices == ["sm", "lg"]
+
+    def test_accepts_gettext_lazy_in_str_url_choices_and_serialize(self):
+        class BadgeComponent(TagComponent):
+            template_format_str = "<span>{label}</span>"
+            label = StrParam("Badge text")
+            href = URLParam("Link", required=False)
+            status = TextChoicesParam(_ArticleStatus, required=False)
+
+        badge = BadgeComponent(
+            label=_("  New  "),
+            href=_("https://example.com/news"),
+            status=_("draft"),
+        )
+        assert badge.label == "New"
+        assert type(badge.label) is str
+        assert badge.href == "https://example.com/news"
+        assert badge.status is _ArticleStatus.DRAFT
+
+        assert StrParam("Label").serialize(_("  New  ")) == "New"
+        assert URLParam("Link").serialize(_("https://example.com")) == (
+            "https://example.com"
+        )
+        assert StrParam("Label").format_for_template("label", _("New")) == '"New"'
+
+        with pytest.raises(ValueError, match="Value must not be blank"):
+            BadgeComponent(label=_("   "))
+        with pytest.raises(ValueError, match="Enter a valid URL"):
+            BadgeComponent(label=_("New"), href=_("not-a-url"))
+
+    def test_lazy_default_and_empty_value_evaluate_in_active_locale(self):
+        locale_state = {"default": "New", "empty": "None"}
+        lazy_default = lazy(lambda: locale_state["default"], str)()
+        lazy_empty = lazy(lambda: locale_state["empty"], str)()
+
+        class LocalisedBadge(TagComponent):
+            template_format_str = "<span>{label}</span>"
+            label = StrParam("Label", required=False, default=lazy_default)
+            fallback = StrParam("Fallback", required=False, empty_value=lazy_empty)
+
+        assert isinstance(LocalisedBadge.label.default, Promise)
+        assert LocalisedBadge().label == "New"
+        assert LocalisedBadge(fallback="   ").fallback == "None"
+
+        locale_state["default"] = "Nouveau"
+        locale_state["empty"] = "Aucun"
+        assert LocalisedBadge().label == "Nouveau"
+        assert LocalisedBadge(fallback="   ").fallback == "Aucun"
+
+        with pytest.raises(ValueError, match="Value must not be blank"):
+            StrParam("Strict", default=_("   "), allow_blank=False)
+        with pytest.raises(ValueError, match="Enter a valid URL"):
+            URLParam("Href", default=_("not-a-url"))
+        with pytest.raises(ValueError, match="Cannot specify both"):
+            StrParam("Dup", default=_("New"), default_factory=lambda: "x")
+
+    def test_lazy_default_defers_evaluation_before_apps_ready(self):
+        calls = {"count": 0}
+
+        def resolve_label() -> str:
+            calls["count"] += 1
+            return "Deferred"
+
+        lazy_label = lazy(resolve_label, str)()
+        with mock.patch.object(apps, "ready", False):
+
+            class ImportTimeBadge(TagComponent):
+                template_format_str = "<span>{label}</span>"
+                label = StrParam("Label", default=lazy_label)
+
+        assert calls["count"] == 0
+        assert ImportTimeBadge().label == "Deferred"
+        assert calls["count"] == 1
+
+    def test_preserves_safe_string_for_lazy_safe_values(self):
+        class SafeBadge(TagComponent):
+            template_format_str = "<span>{label}</span>"
+            label = StrParam("Label")
+
+        marked = mark_safe(_("  <b>New</b>  "))
+        comp = SafeBadge(label=marked)
+        assert isinstance(comp.label, SafeString)
+        assert comp.label == "<b>New</b>"
+
+        lazy_safe = lazy(mark_safe, SafeString)("  <em>Hi</em>  ")
+        comp2 = SafeBadge(label=lazy_safe)
+        assert isinstance(comp2.label, SafeString)
+        assert comp2.label == "<em>Hi</em>"
 
 
 class _DataAttrUserParam(ModelParam):

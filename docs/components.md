@@ -161,7 +161,7 @@ class MyComponent(TagComponent):
 - `attr_style` (default `"string"`): Render boolean attributes as `"true"`/`"false"` (`"string"`) or standalone HTML attributes (`"boolean"`, e.g. `disabled`).
 - `allow_empty_attr` (default `False`): By default, `None` and blank strings omit the HTML attribute while preserving `0` and `False`. Set `allow_empty_attr=True` when an explicit empty attribute (such as `alt=""`) is required.
 
-`StrParam` trims surrounding whitespace by default (`strip=True`), rejects blank strings when required (`allow_blank` defaults to `not required`), and normalises empty optional strings to `empty_value` (default `""`). Set `strip=False` on whitespace-sensitive content such as source code or HTML snippets.
+`StrParam` trims surrounding whitespace by default (`strip=True`), rejects blank strings when required (`allow_blank` defaults to `not required`), normalises empty optional strings to `empty_value` (default `""`), and accepts Django lazy translation strings (`gettext_lazy` / `Promise`, evaluating lazy `default` and `empty_value` values in the active locale on access). Set `strip=False` on whitespace-sensitive content such as source code or HTML snippets.
 
 ### Choosing Collection and QuerySet Parameters
 

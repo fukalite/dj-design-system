@@ -4,6 +4,7 @@ from enum import Enum
 from typing import Any, Unpack
 
 from django.db import models
+from django.utils.functional import Promise
 
 from dj_design_system.parameters.base import (
     BaseParam,
@@ -119,7 +120,7 @@ class TextChoicesParam(StrParam):
         description: str | None = None,
         *,
         strip: bool = True,
-        empty_value: str | None = "",
+        empty_value: str | Promise | None = "",
         allow_blank: bool | None = None,
         **kwargs: Unpack[BaseParamKwargs],
     ) -> None:
