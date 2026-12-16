@@ -199,7 +199,7 @@ def _resolve_slot_overrides(
         spec_overrides[key] = resolved.value
         if resolved.code is not None:
             snippet_overrides[key] = resolved.code
-        elif resolved.value:
+        elif resolved.value is not None and resolved.value != "":
             snippet_overrides[key] = str(resolved.value)
         else:
             snippet_overrides[key] = ""
@@ -888,7 +888,7 @@ def _build_example_signature(
                 override_key = f"{SLOT_PARAM_PREFIX}{slot_name}"
                 if override_key in block_overrides.spec_slots:
                     raw_val = block_overrides.spec_slots[override_key]
-                    if raw_val:
+                    if raw_val is not None and raw_val != "":
                         slot_params[override_key] = raw_val
                     elif slot.default:
                         slot_params[override_key] = ""
@@ -974,7 +974,7 @@ def _build_example_signature(
             override_key = f"{SLOT_PARAM_PREFIX}{slot_name}"
             if override_key in block_overrides.spec_slots:
                 val = block_overrides.spec_slots[override_key]
-                if val:
+                if val is not None and val != "":
                     slot_params[override_key] = val
             elif defaults_only_slots:
                 if slot.required or slot.default:
