@@ -115,6 +115,7 @@ class TestSettingsDataclasses:
         assert directory.promote_to_app is False
         assert directory.order is None
         assert directory.nav_order is None
+        assert directory.allow_missing is False
 
         updated = directory.replace(
             prefix="cards",
@@ -123,11 +124,13 @@ class TestSettingsDataclasses:
             promote_to_app=True,
             order=2,
             nav_order=["hero", NodeType.COMPONENT],
+            allow_missing=True,
         )
         assert updated.prefix == "cards"
         assert updated.flatten is FlattenStrategy.ALL
         assert updated.order == 2
         assert updated.nav_order == ("hero", NodeType.COMPONENT)
+        assert updated.allow_missing is True
 
     def test_app_settings_defaults_to_unset_and_validates_fields(self) -> None:
         empty = AppSettings()
@@ -197,6 +200,10 @@ class TestSettingsDataclasses:
             DirectorySettings(flatten="leaf")  # type: ignore[arg-type]
         with pytest.raises(TypeError, match="promote_to_app"):
             DirectorySettings(promote_to_app=1)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="allow_missing"):
+            DirectorySettings(allow_missing="yes")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="allow_missing"):
+            DirectorySettings(allow_missing=1)  # type: ignore[arg-type]
 
     def test_gallery_settings_rejects_set_app_order_and_sorts_filter_sets(self) -> None:
         with pytest.raises(TypeError, match="app_order"):
