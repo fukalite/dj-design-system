@@ -135,6 +135,14 @@ class TestExecEquivalenceGolden:
         assert "allow_missing=False" not in rendered
         assert "allow_missing=False" in verbose
 
+        rendered_ns: dict[str, object] = {}
+        exec(rendered, rendered_ns)
+        assert rendered_ns["DJ_DESIGN_SYSTEM"] == cfg
+
+        verbose_ns: dict[str, object] = {}
+        exec(verbose, verbose_ns)
+        assert verbose_ns["DJ_DESIGN_SYSTEM"] == cfg
+
 
 class TestAstManualHints:
     def test_detects_unpacking_env_vars_base_dir_and_callables(self) -> None:

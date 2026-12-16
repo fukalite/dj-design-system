@@ -43,7 +43,11 @@ _APP_SETTINGS_CACHE: (
 
 @dataclass(frozen=True)
 class ResolvedDirectorySettings:
-    """Resolved subfolder configuration with no sentinel values."""
+    """Resolved subfolder configuration with no sentinel values.
+
+    ``allow_missing`` suppresses ``dj_design_system.W007`` only; other checks
+    and runtime discovery behave identically regardless of its value.
+    """
 
     prefix: str | None = None
     flatten: FlattenStrategy | None = None

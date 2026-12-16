@@ -137,7 +137,7 @@ class TestFourTierAppResolution:
                     },
                     directories={
                         "legacy": None,
-                        "forms": DirectorySettings(prefix="vforms"),
+                        "forms": DirectorySettings(prefix="vforms", allow_missing=True),
                     },
                 ),
             }
@@ -164,7 +164,42 @@ class TestFourTierAppResolution:
         assert "cards" in resolved.directories
         assert resolved.directories["cards"].allow_missing is False
         assert "forms" in resolved.directories
+        assert resolved.directories["forms"].allow_missing is True
         assert "legacy" not in resolved.directories
+
+    def test_project_override_can_flip_directory_allow_missing(self) -> None:
+        app_cfg = SimpleNamespace(
+            label="vendor_ui",
+            design_system=AppSettings(
+                directories={
+                    "planned": DirectorySettings(prefix="planned", allow_missing=False),
+                    "legacy_beta": DirectorySettings(prefix="beta", allow_missing=True),
+                },
+            ),
+        )
+        project = DesignSystemSettings(
+            apps={
+                "vendor_ui": AppSettings(
+                    directories={
+                        "planned": DirectorySettings(
+                            prefix="planned", allow_missing=True
+                        ),
+                        "legacy_beta": DirectorySettings(
+                            prefix="beta", allow_missing=False
+                        ),
+                    }
+                )
+            }
+        )
+        with (
+            override_settings(DJ_DESIGN_SYSTEM=project),
+            mock.patch.object(apps, "get_app_config", return_value=app_cfg),
+        ):
+            config_service.clear_config_cache()
+            resolved = config_service.get_app_settings(app_label="vendor_ui")
+
+        assert resolved.directories["planned"].allow_missing is True
+        assert resolved.directories["legacy_beta"].allow_missing is False
 
     def test_project_none_clears_inherited_mappings(self) -> None:
         app_cfg = SimpleNamespace(

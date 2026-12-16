@@ -202,6 +202,8 @@ class TestSettingsDataclasses:
             DirectorySettings(promote_to_app=1)  # type: ignore[arg-type]
         with pytest.raises(TypeError, match="allow_missing"):
             DirectorySettings(allow_missing="yes")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="allow_missing"):
+            DirectorySettings(allow_missing=1)  # type: ignore[arg-type]
 
     def test_gallery_settings_rejects_set_app_order_and_sorts_filter_sets(self) -> None:
         with pytest.raises(TypeError, match="app_order"):

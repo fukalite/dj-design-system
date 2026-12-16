@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -330,7 +331,7 @@ class TestTypedSettingsSystemChecks:
             empty_messages = check_design_system_settings()
         assert any(m.id == "dj_design_system.W006" for m in empty_messages)
 
-    def test_w007_nonexistent_directory_under_components(self, tmp_path) -> None:
+    def test_w007_nonexistent_directory_under_components(self, tmp_path: Path) -> None:
         (tmp_path / "components").mkdir()
         fake_app = SimpleNamespace(
             label="dir_app",
@@ -350,7 +351,9 @@ class TestTypedSettingsSystemChecks:
         assert w007[0].hint is not None
         assert "allow_missing=True" in w007[0].hint
 
-    def test_w007_suppressed_only_for_allow_missing_entries(self, tmp_path) -> None:
+    def test_w007_suppressed_only_for_allow_missing_entries(
+        self, tmp_path: Path
+    ) -> None:
         (tmp_path / "components").mkdir()
         fake_app = SimpleNamespace(
             label="dir_app",
@@ -377,3 +380,83 @@ class TestTypedSettingsSystemChecks:
         assert len(w007) == 1
         assert "typo.folder" in w007[0].msg
         assert "planned.beta" not in w007[0].msg
+
+    def test_allow_missing_still_enforces_e004_and_e013(self, tmp_path: Path) -> None:
+        (tmp_path / "components").mkdir()
+        fake_app = SimpleNamespace(
+            label="dir_app",
+            path=str(tmp_path),
+            design_system=AppSettings(
+                directories={
+                    "bad_prefix": DirectorySettings(
+                        prefix="Invalid__Prefix",
+                        allow_missing=True,
+                    ),
+                    "dir_app": DirectorySettings(
+                        promote_to_app=True,
+                        allow_missing=True,
+                    ),
+                }
+            ),
+        )
+        with (
+            override_settings(DJ_DESIGN_SYSTEM=DesignSystemSettings()),
+            mock.patch.object(apps, "get_app_configs", return_value=[fake_app]),
+            mock.patch.object(apps, "get_app_config", return_value=fake_app),
+        ):
+            messages = check_design_system_settings()
+        ids = {m.id for m in messages}
+        assert "dj_design_system.E004" in ids
+        assert "dj_design_system.E013" in ids
+        assert "dj_design_system.W007" not in ids
+
+    def test_allow_missing_on_existing_directory_emits_no_warning(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "components" / "present").mkdir(parents=True)
+        fake_app = SimpleNamespace(
+            label="dir_app",
+            path=str(tmp_path),
+            design_system=AppSettings(
+                directories={
+                    "present": DirectorySettings(label="Present", allow_missing=True)
+                }
+            ),
+        )
+        with (
+            override_settings(DJ_DESIGN_SYSTEM=DesignSystemSettings()),
+            mock.patch.object(apps, "get_app_configs", return_value=[fake_app]),
+            mock.patch.object(apps, "get_app_config", return_value=fake_app),
+        ):
+            messages = check_design_system_settings()
+        assert not [m for m in messages if m.id == "dj_design_system.W007"]
+
+    def test_project_override_allow_missing_suppresses_app_config_w007(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "components").mkdir()
+        fake_app = SimpleNamespace(
+            label="dir_app",
+            path=str(tmp_path),
+            design_system=AppSettings(
+                directories={"planned": DirectorySettings(label="Planned")}
+            ),
+        )
+        project = DesignSystemSettings(
+            apps={
+                "dir_app": AppSettings(
+                    directories={
+                        "planned": DirectorySettings(
+                            label="Planned", allow_missing=True
+                        )
+                    }
+                )
+            }
+        )
+        with (
+            override_settings(DJ_DESIGN_SYSTEM=project),
+            mock.patch.object(apps, "get_app_configs", return_value=[fake_app]),
+            mock.patch.object(apps, "get_app_config", return_value=fake_app),
+        ):
+            messages = check_design_system_settings()
+        assert not [m for m in messages if m.id == "dj_design_system.W007"]

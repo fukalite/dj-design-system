@@ -283,7 +283,13 @@ DDS_DEFAULT_NAV_ORDER: tuple[NodeType, ...] = (
 
 @dataclass(frozen=True)
 class DirectorySettings:
-    """Configuration for a component subfolder within an app."""
+    """Configuration for a component subfolder within an app.
+
+    Setting ``allow_missing=True`` suppresses ``dj_design_system.W007`` when the
+    subfolder is intentionally absent on disk without affecting discovery,
+    navigation, prefix validation (``E004``), or promoted-root collision checks
+    (``E013``).
+    """
 
     prefix: str | None = None
     flatten: FlattenStrategy | None = None
