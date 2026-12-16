@@ -282,4 +282,5 @@ class ComponentRenderRequestSerializer:
             component_name=self.component_info.qualified_name,
             params=self._coerced_params,
             positional_args=tuple(self._coerced_positional_args),
+            resolved=True,
         )

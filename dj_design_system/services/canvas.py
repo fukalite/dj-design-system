@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import datetime
+import itertools
 import logging
 import re
 from collections import abc
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
@@ -52,7 +54,9 @@ from dj_design_system.types import CanvasBackground, CanvasMode, ColorScheme, Th
 
 
 __all__ = [
+    "ResolvedParamValue",
     "resolve_from_get_params",
+    "resolve_gallery_value",
     "resolve_param_value",
     "resolve_param_values",
     "render_component",
@@ -189,23 +193,59 @@ def resolve_from_get_params(
         params=params,
         positional_args=positional_args,
         variant=variant,
+        resolved=True,
     )
 
 
-def resolve_param_value(*, val: Any) -> Any:
-    """Unwrap GalleryParameter and evaluate callables dynamically."""
+@dataclass(frozen=True, slots=True)
+class ResolvedParamValue:
+    """Resolved gallery parameter value paired with its optional template snippet code."""
+
+    value: Any
+    code: str | None = None
+
+
+def resolve_gallery_value(*, val: Any) -> ResolvedParamValue:
+    """Unwrap GalleryParameter and invoke callables once, preserving code overrides."""
+    code_override: str | None = None
     if isinstance(val, GalleryParameter):
+        code_override = val.code
         val = val.value
     if callable(val):
         val = val()
     if isinstance(val, GalleryParameter):
+        if code_override is None:
+            code_override = val.code
         val = val.value
-    return val
+    return ResolvedParamValue(value=val, code=code_override)
+
+
+def resolve_param_value(*, val: Any) -> Any:
+    """Unwrap GalleryParameter and evaluate callables dynamically."""
+    return resolve_gallery_value(val=val).value
 
 
 def resolve_param_values(*, params: abc.Mapping[str, Any]) -> dict[str, Any]:
     """Return a dictionary with all GalleryParameter and callable values resolved."""
     return {k: resolve_param_value(val=v) for k, v in params.items()}
+
+
+def _apply_positional_args(
+    *,
+    component_class: type[BaseComponent],
+    pos_arg_names: list[str],
+    positional_args: abc.Sequence[Any],
+    target: dict[str, Any],
+) -> None:
+    """Map positional argument values onto *target* using the component's convention."""
+    if hasattr(component_class, "map_positional_args"):
+        component_class.map_positional_args(
+            pos_arg_names, tuple(positional_args), target
+        )
+    else:
+        for i, val in enumerate(positional_args):
+            if i < len(pos_arg_names):
+                target[pos_arg_names[i]] = val
 
 
 def merge_variant_params(
@@ -215,6 +255,8 @@ def merge_variant_params(
     overrides: dict[str, Any] | None = None,
     positional_args: tuple[Any, ...] | list[Any] | None = None,
     resolve_values: bool = False,
+    *,
+    resolve_overrides: bool = True,
 ) -> dict[str, Any]:
     """Merge component parameters from GalleryConfig defaults, Variant, and explicit overrides.
 
@@ -233,28 +275,32 @@ def merge_variant_params(
     if variant:
         merged.update(variant.kwargs)
         if variant.positional_args:
-            if hasattr(component_class, "map_positional_args"):
-                component_class.map_positional_args(
-                    pos_arg_names, variant.positional_args, merged
-                )
-            else:
-                for i, val in enumerate(variant.positional_args):
-                    if i < len(pos_arg_names):
-                        merged[pos_arg_names[i]] = val
-
-    if overrides:
-        merged.update(overrides)
-
-    if positional_args:
-        if hasattr(component_class, "map_positional_args"):
-            component_class.map_positional_args(
-                pos_arg_names, tuple(positional_args), merged
+            _apply_positional_args(
+                component_class=component_class,
+                pos_arg_names=pos_arg_names,
+                positional_args=variant.positional_args,
+                target=merged,
             )
-        else:
-            for i, val in enumerate(positional_args):
-                if i < len(pos_arg_names):
-                    merged[pos_arg_names[i]] = val
 
+    override_layer: dict[str, Any] = dict(overrides) if overrides else {}
+    if positional_args:
+        _apply_positional_args(
+            component_class=component_class,
+            pos_arg_names=pos_arg_names,
+            positional_args=positional_args,
+            target=override_layer,
+        )
+
+    if resolve_values and not resolve_overrides:
+        merged = {
+            k: resolve_param_value(val=v)
+            for k, v in merged.items()
+            if k not in override_layer
+        }
+        merged.update(override_layer)
+        return merged
+
+    merged.update(override_layer)
     if resolve_values:
         return resolve_param_values(params=merged)
 
@@ -402,12 +448,13 @@ def render_component(
         )
         resolved_extra_context = _resolve_extra_context(config, variant_obj)
         resolved_kwargs = merge_variant_params(
-            component_class,
+            component_class=component_class,
             config=config,
             variant=variant_obj,
             overrides=spec.params,
             positional_args=spec.positional_args,
             resolve_values=True,
+            resolve_overrides=not spec.resolved,
         )
 
         if canvas_template:
@@ -522,29 +569,19 @@ def build_canvas_url(
             param_specs = resolved_class.get_params()
             skipped = instance_param_names(component_class=resolved_class)
 
-    for i, value in enumerate(spec.positional_args):
-        if i < len(positional_arg_names):
-            name = positional_arg_names[i]
-            param_spec = param_specs.get(name)
-            if (
-                name not in RESERVED_CANVAS_PARAMS
-                and name not in extra_query
-                and name not in skipped
-                and not (
-                    value is None and param_spec is not None and param_spec.required
-                )
-            ):
-                query[name] = serialize_param_value(value=value, param_spec=param_spec)
-
-    for key, value in spec.params.items():
-        param_spec = param_specs.get(key)
+    for key, value in itertools.chain(
+        zip(positional_arg_names, spec.positional_args),
+        spec.params.items(),
+    ):
         if (
-            key not in RESERVED_CANVAS_PARAMS
+            value is not None
+            and key not in RESERVED_CANVAS_PARAMS
             and key not in extra_query
             and key not in skipped
-            and not (value is None and param_spec is not None and param_spec.required)
         ):
-            query[key] = serialize_param_value(value=value, param_spec=param_spec)
+            query[key] = serialize_param_value(
+                value=value, param_spec=param_specs.get(key)
+            )
 
     query["component"] = spec.component_name
     if spec.variant:
