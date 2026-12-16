@@ -7,11 +7,12 @@ from django.contrib.auth import get_user_model
 from django.test import Client
 from django.urls import reverse
 
-from dj_design_system.components import TagComponent
+from dj_design_system.components import BlockComponent, TagComponent
 from dj_design_system.data import ComponentInfo, GalleryParameter
 from dj_design_system.gallery import GalleryConfig, Variant
 from dj_design_system.parameters import StrParam, UserParam
 from dj_design_system.services.registry import component_registry
+from dj_design_system.slots import Slot
 
 
 pytestmark = pytest.mark.django_db
@@ -311,6 +312,10 @@ class TestOmittedOptionalSlotsInSandbox:
         assert "Upgrade now" in response.context["form"].initial.get("slot__actions")
 
 
+def _get_latest_active_user():
+    return get_user_model().objects.filter(is_active=True).last()
+
+
 class TestConfigurableDocVariantsInViews:
     """Tests for rendering usage examples in component documentation pane."""
 
@@ -357,9 +362,6 @@ class TestConfigurableDocVariantsInViews:
             username="callable_view_user", is_active=True
         )
 
-        def get_active_user():
-            return User.objects.filter(is_active=True).last()
-
         class CallableUserCard(TagComponent):
             template_format_str = "<div class='card'>{user}</div>"
             user = UserParam("User")
@@ -373,7 +375,7 @@ class TestConfigurableDocVariantsInViews:
                 Variant(
                     name="active_user",
                     label="Active User",
-                    kwargs={"user": get_active_user},
+                    kwargs={"user": _get_latest_active_user},
                 ),
             ],
         )
@@ -454,3 +456,43 @@ class TestConfigurableDocVariantsInViews:
         canvas_response = client.get(example.preview_url)
         assert canvas_response.status_code == 200
         assert b"gallery-canvas-error" in canvas_response.content
+
+    def test_callable_required_slot_returning_empty_is_consistent_across_docs_and_variant(
+        self, client: Client, register_gallery_component
+    ):
+        class CallableSlotPanel(BlockComponent):
+            template_format_str = "<section>{slot_body}</section>"
+
+            class Meta:
+                slots = {"body": Slot(required=True)}
+
+        cfg = GalleryConfig(
+            doc_variants=["empty_slot"],
+            variants=[
+                Variant(
+                    name="empty_slot",
+                    label="Empty Slot",
+                    kwargs={"slot__body": lambda: ""},
+                ),
+            ],
+        )
+        register_gallery_component(
+            CallableSlotPanel,
+            "callable_slot_panel",
+            cfg,
+            app_label="demo_components",
+            relative_path="callable_slot_panel",
+        )
+
+        docs_url = reverse(
+            "gallery-node",
+            kwargs={"app_label": "demo_components", "path": "callable_slot_panel"},
+        )
+        docs_response = client.get(docs_url)
+        assert docs_response.status_code == 200
+        assert len(docs_response.context["usage_examples"]) == 1
+
+        variant_response = client.get(f"{docs_url}?variant=empty_slot")
+        assert variant_response.status_code == 200
+        assert variant_response.context["active_variant"].name == "empty_slot"
+        assert variant_response.context["form"].initial.get("slot__body") == ""
