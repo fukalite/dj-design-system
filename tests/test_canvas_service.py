@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
 from types import MappingProxyType, SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -16,8 +16,8 @@ from django.http import QueryDict
 from django.utils.safestring import SafeData, mark_safe
 
 from dj_design_system.components import TagComponent
-from dj_design_system.data import CanvasSpec, ComponentMedia
-from dj_design_system.gallery import GalleryConfig
+from dj_design_system.data import CanvasSpec, ComponentInfo, ComponentMedia
+from dj_design_system.gallery import GalleryConfig, Variant
 from dj_design_system.parameters import (
     BoolParam,
     DataclassParam,
@@ -27,6 +27,7 @@ from dj_design_system.parameters import (
     DictParam,
     EnumParam,
     FloatParam,
+    InstanceParam,
     IntegerChoicesParam,
     IntParam,
     IterableParam,
@@ -52,7 +53,7 @@ from dj_design_system.services.canvas import (
     resolve_canvas_iframe_color_scheme,
     resolve_from_get_params,
 )
-from dj_design_system.services.registry import component_registry
+from dj_design_system.services.registry import ComponentRegistry, component_registry
 from dj_design_system.types import ColorScheme, DarkModeConfig, Theme
 
 
@@ -789,3 +790,130 @@ class TestWave4CanvasRoundTrip:
         assert "data-priority='High'" in rendered
         assert "data-href='/docs/'" in rendered
         assert "data-theme='dark'" in rendered
+
+
+class TestBuildCanvasUrlComponentClassAndPositionalCoercion:
+    def test_build_canvas_url_with_component_class_skips_instance_params_and_guards_args(
+        self,
+    ):
+        class _LiveToken:
+            pass
+
+        class _PositionalInstanceComponent(TagComponent):
+            template_format_str = "<span>{heading}</span>"
+            token = InstanceParam(_LiveToken, "Live token")
+            heading = StrParam("Heading")
+
+            class Meta:
+                positional_args = ["token", "heading"]
+
+        spec = CanvasSpec(
+            component_name="unregistered__widget",
+            positional_args=(_LiveToken(), "Hello"),
+            params={"component": "shadowed"},
+            variant="basic",
+        )
+        url = build_canvas_url(
+            spec,
+            "/_canvas/",
+            component_class=_PositionalInstanceComponent,
+            mode="basic",
+            theme="dark",
+            color_scheme=ColorScheme.DARK,
+            extra="1",
+        )
+        query = parse_qs(urlsplit(url).query)
+        assert "token" not in query
+        assert query["heading"] == ["Hello"]
+        assert query["component"] == ["unregistered__widget"]
+        assert query["_dds_variant"] == ["basic"]
+        assert query["_dds_mode"] == ["basic"]
+        assert query["_dds_theme"] == ["dark"]
+        assert query["_dds_color_scheme"] == ["dark"]
+        assert query["extra"] == ["1"]
+
+        with pytest.raises(ValueError, match="Cannot specify both"):
+            build_canvas_url(
+                spec,
+                "/_canvas/",
+                registry=component_registry,
+                component_class=_PositionalInstanceComponent,
+            )
+        with pytest.raises(TypeError, match="Expected a component class"):
+            build_canvas_url(
+                spec,
+                "/_canvas/",
+                component_class=_LiveToken(),  # type: ignore[arg-type]
+            )
+
+    def test_coerce_params_keeps_non_contiguous_and_out_of_order_positional_args_intact(
+        self,
+    ):
+        class _LivePage:
+            def __init__(self, number: int) -> None:
+                self.number = number
+
+            def __str__(self) -> str:
+                return f"page-{self.number}"
+
+        class _PagerComponent(TagComponent):
+            template_format_str = "<span>{page}:{heading}</span>"
+            page = InstanceParam(_LivePage, "Page")
+            heading = StrParam("Heading")
+
+            class Meta:
+                positional_args = ["page", "heading"]
+
+        info = ComponentInfo(
+            component_class=_PagerComponent,
+            name="pager",
+            app_label="test_app",
+            relative_path="pager",
+        )
+        info.__dict__["gallery_config"] = GalleryConfig(
+            variants=[
+                Variant(
+                    name="basic",
+                    kwargs={"page": lambda: _LivePage(2), "heading": "Default"},
+                )
+            ]
+        )
+        registry = ComponentRegistry()
+        registry._components.append(info)
+
+        url = build_canvas_url(
+            CanvasSpec(
+                component_name=info.qualified_name,
+                positional_args=(_LivePage(2), "Custom"),
+                variant="basic",
+            ),
+            "/_canvas/",
+            component_class=_PagerComponent,
+        )
+        resolved = resolve_from_get_params(QueryDict(urlsplit(url).query), registry)
+        assert resolved.positional_args == ()
+        assert resolved.params == {"heading": "Custom"}
+        rendered = render_component(resolved, registry, raise_errors=True)
+        assert rendered == "<span>page-2:Custom</span>"
+
+        class _PairComponent(TagComponent):
+            template_format_str = "<span>{first}-{second}</span>"
+            first = StrParam("First")
+            second = StrParam("Second")
+
+            class Meta:
+                positional_args = ["first", "second"]
+
+        pair_info = ComponentInfo(
+            component_class=_PairComponent,
+            name="pair",
+            app_label="test_app",
+            relative_path="pair",
+        )
+        registry._components.append(pair_info)
+        reversed_spec = resolve_from_get_params(
+            QueryDict(f"component={pair_info.qualified_name}&second=B&first=A"),
+            registry,
+        )
+        assert reversed_spec.positional_args == ("A", "B")
+        assert reversed_spec.params == {}

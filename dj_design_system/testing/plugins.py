@@ -1,11 +1,13 @@
 import shutil
-import urllib.parse
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from dj_design_system.data import ComponentInfo
+from dj_design_system.data import CanvasSpec, ComponentInfo
+from dj_design_system.gallery import GalleryConfig
+from dj_design_system.parameters.instance import instance_param_names
 from dj_design_system.services import canvas as canvas_service
+from dj_design_system.services import config as config_service
 from dj_design_system.testing.engine import AssessmentPlugin
 from dj_design_system.testing.visual import ScreenshotMismatch, compare_images
 
@@ -25,55 +27,74 @@ class PlaywrightAssessmentPlugin(AssessmentPlugin):
         self.page = page
         self.base_url = base_url.rstrip("/")
 
-    def _resolve_kwargs(self, component: ComponentInfo, variant: str) -> dict[str, Any]:
+    def _resolve_variant_context(
+        self, component: ComponentInfo, variant: str
+    ) -> tuple[dict[str, Any], str | None]:
         cfg = getattr(component, "gallery_config", None)
-        if cfg is not None and isinstance(
-            getattr(cfg, "variants", None), (list, tuple)
-        ):
+        comp_cls = getattr(component, "component_class", None)
+        if isinstance(cfg, GalleryConfig):
             variant_obj = cfg.get_variant(variant)
             if variant_obj is not None:
-                comp_cls = getattr(component, "component_class", None)
                 if isinstance(comp_cls, type):
-                    return canvas_service.merge_variant_params(
+                    raw_kwargs = canvas_service.merge_variant_params(
                         component_class=comp_cls,
                         config=cfg,
                         variant=variant_obj,
-                        resolve_values=True,
+                        resolve_values=False,
                     )
-                return canvas_service.resolve_param_values(params=variant_obj.kwargs)
+                else:
+                    raw_kwargs = dict(variant_obj.kwargs)
+                return raw_kwargs, variant or None
+            doc_variant_names = {dv.name for dv in cfg.get_doc_variants()}
+        else:
+            doc_variant_names = {
+                dv.name for dv in config_service.get_doc_variants()
+            } | {"basic", "maximal"}
+
+        spec_variant = variant if variant and variant not in doc_variant_names else None
+        if isinstance(component, ComponentInfo):
+            return {}, spec_variant
+
         if variant == "basic":
             raw_basic = getattr(component, "gallery_basic_kwargs", None)
             if isinstance(raw_basic, dict):
-                return canvas_service.resolve_param_values(params=raw_basic)
+                return dict(raw_basic), spec_variant
         elif variant == "maximal":
             raw_max = getattr(component, "gallery_maximal_kwargs", None)
             if isinstance(raw_max, dict):
-                return canvas_service.resolve_param_values(params=raw_max)
-        return {}
+                return dict(raw_max), spec_variant
+        return {}, spec_variant
 
     def _navigate_to_component(
         self, component: ComponentInfo, variant: str, theme: str
     ) -> Any:
-        kwargs = self._resolve_kwargs(component, variant)
-        params: dict[str, str] = {"component": component.qualified_name}
+        raw_kwargs, spec_variant = self._resolve_variant_context(component, variant)
         comp_cls = getattr(component, "component_class", None)
-        param_specs = (
-            comp_cls.get_params()
-            if isinstance(comp_cls, type) and hasattr(comp_cls, "get_params")
-            else {}
+        resolved_cls = comp_cls if isinstance(comp_cls, type) else None
+        skipped = (
+            instance_param_names(resolved_cls)
+            if resolved_cls is not None and hasattr(resolved_cls, "get_params")
+            else set()
         )
+        resolved_params: dict[str, Any] = {}
+        for key, value in raw_kwargs.items():
+            if key in skipped:
+                continue
+            resolved = canvas_service.resolve_param_value(val=value)
+            if resolved is not None:
+                resolved_params[key] = resolved
 
-        for key, value in kwargs.items():
-            value = canvas_service.resolve_param_value(val=value)
-            if value is not None:
-                params[key] = canvas_service.serialize_param_value(
-                    value=value, param_spec=param_specs.get(key)
-                )
-
-        if variant and variant not in ("basic", "maximal"):
-            params["_dds_variant"] = variant
-        params["_dds_theme"] = theme
-        url = f"{self.base_url}/_canvas/?{urllib.parse.urlencode(params, doseq=True)}"
+        spec = CanvasSpec(
+            component_name=component.qualified_name,
+            params=resolved_params,
+            variant=spec_variant,
+        )
+        url = canvas_service.build_canvas_url(
+            spec=spec,
+            base_url=f"{self.base_url}/_canvas/",
+            theme=theme,
+            component_class=resolved_cls,
+        )
         return self.page.goto(url)
 
 
