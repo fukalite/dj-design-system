@@ -1566,3 +1566,29 @@ class TestCallableVariantKwargs:
         assert "content=" not in current.minimal
         assert "content" not in current.minimal_spec.params
         assert unexpected_content.call_count == 0
+
+    def test_falsy_non_empty_slot_override_is_preserved(
+        self, register_gallery_component
+    ):
+        class CounterSlotCard(BlockComponent):
+            template_format_str = "<div>{slot_count}</div>"
+
+            class Meta:
+                slots = {"count": Slot(required=True)}
+
+        register_gallery_component(
+            CounterSlotCard,
+            "counter_slot_card",
+            GalleryConfig(
+                doc_variants=["zero"],
+                variants=[
+                    Variant(name="zero", kwargs={"slot__count": lambda: 0}),
+                ],
+            ),
+        )
+
+        examples = generate_usage_examples(component_class=CounterSlotCard)
+        assert len(examples) == 1
+        example = examples[0]
+        assert '{% slot "count" %}0{% endslot %}' in example.code
+        assert example.spec.params["slot__count"] == 0
