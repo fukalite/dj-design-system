@@ -502,7 +502,7 @@ def build_canvas_url(
         resolved_class = None
         try:
             target_registry = registry if registry is not None else component_registry
-            info = resolve_component(spec.component_name, target_registry)
+            info = resolve_component(name=spec.component_name, registry=target_registry)
             resolved_class = info.component_class
         except Exception as exc:
             logger.debug(
@@ -520,7 +520,7 @@ def build_canvas_url(
             positional_arg_names = resolved_class.get_positional_args()
         if hasattr(resolved_class, "get_params"):
             param_specs = resolved_class.get_params()
-            skipped = instance_param_names(resolved_class)
+            skipped = instance_param_names(component_class=resolved_class)
 
     for i, value in enumerate(spec.positional_args):
         if i < len(positional_arg_names):
@@ -597,7 +597,9 @@ def _coerce_params(
     for key, raw_value in raw_params.items():
         if key not in param_specs:
             continue
-        coerced_by_name[key] = coerce_single(key, raw_value, param_specs[key])
+        coerced_by_name[key] = coerce_single(
+            key=key, raw_value=raw_value, spec=param_specs[key]
+        )
 
     positional_args: list[Any] = []
     for arg_name in positional_arg_names:
