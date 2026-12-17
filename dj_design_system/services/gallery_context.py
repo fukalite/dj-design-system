@@ -674,7 +674,7 @@ def build_component_page_context(
         context["variant_preview_url"] = variant_preview_url
 
         variant_sig_kwargs = canvas_service.merge_variant_params(
-            component_class,
+            component_class=component_class,
             config=config,
             variant=active_variant,
         )

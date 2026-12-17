@@ -249,13 +249,13 @@ def _apply_positional_args(
 
 
 def merge_variant_params(
+    *,
     component_class: type[BaseComponent],
     config: GalleryConfig | None = None,
     variant: Variant | None = None,
     overrides: dict[str, Any] | None = None,
     positional_args: tuple[Any, ...] | list[Any] | None = None,
     resolve_values: bool = False,
-    *,
     resolve_overrides: bool = True,
 ) -> dict[str, Any]:
     """Merge component parameters from GalleryConfig defaults, Variant, and explicit overrides.
