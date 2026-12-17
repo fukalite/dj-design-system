@@ -3,12 +3,15 @@
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
+from unittest import mock
 
 import pytest
 from django import forms
 from django.contrib.auth import get_user_model
 from django.core.validators import MinLengthValidator
 from django.db import models
+from django.utils.functional import lazy
+from django.utils.translation import gettext_lazy as _
 
 from dj_design_system.components import TagComponent
 from dj_design_system.forms import (
@@ -650,3 +653,47 @@ class TestWave1FormFieldProtocol:
             data={"endpoint": "sftp://files.example.com/archive"}
         )
         assert custom_url_form.is_valid(), custom_url_form.errors
+
+    def test_str_and_url_fields_resolve_lazy_empty_value_dynamically(self):
+        locale_state = {"fallback": "Fallback", "url": "https://example.com/en"}
+        url_resolver = mock.Mock(side_effect=lambda: locale_state["url"])
+        lazy_fallback = lazy(lambda: locale_state["fallback"], str)()
+        lazy_url = lazy(url_resolver, str)()
+
+        class LazyEmptyComponent(TagComponent):
+            template_format_str = "<div></div>"
+            label = StrParam(
+                "Label",
+                required=False,
+                empty_value=lazy_fallback,
+                validators=[MinLengthValidator(3)],
+            )
+            href = URLParam(
+                "Link",
+                required=False,
+                empty_value=lazy_url,
+            )
+            rel = URLParam(
+                "Relative",
+                required=False,
+                allow_relative=True,
+                empty_value=_("/fallback/"),
+            )
+
+        form_cls = build_component_form(LazyEmptyComponent)
+        first = form_cls(data={"label": "", "href": "", "rel": ""})
+        assert first.is_valid(), first.errors
+        assert first.cleaned_data["label"] == "Fallback"
+        assert type(first.cleaned_data["label"]) is str
+        assert first.cleaned_data["href"] == "https://example.com/en"
+        assert type(first.cleaned_data["href"]) is str
+        assert first.cleaned_data["rel"] == "/fallback/"
+        assert url_resolver.call_count == 1
+
+        locale_state["fallback"] = "Secours"
+        locale_state["url"] = "https://example.com/fr"
+        second = form_cls(data={"label": "", "href": "", "rel": ""})
+        assert second.is_valid(), second.errors
+        assert second.cleaned_data["label"] == "Secours"
+        assert second.cleaned_data["href"] == "https://example.com/fr"
+        assert url_resolver.call_count == 2

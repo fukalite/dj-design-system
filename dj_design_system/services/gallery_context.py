@@ -20,6 +20,7 @@ from dj_design_system.data import (
 from dj_design_system.exceptions import VariantNotFoundError
 from dj_design_system.forms import build_component_form
 from dj_design_system.gallery import GalleryConfig, Variant
+from dj_design_system.parameters.base import resolve_param_default
 from dj_design_system.parameters.instance import instance_param_names
 from dj_design_system.parameters.model import ModelParam
 from dj_design_system.parameters.queryset import QuerySetParam
@@ -84,7 +85,7 @@ class ParamTableRowData:
         raw_type_name = _get_field(spec, "type_name")
         raw_type = _get_field(spec, "type")
         raw_required = _get_field(spec, "required", False)
-        raw_default = _get_field(spec, "default")
+        raw_default = resolve_param_default(spec=spec)
         raw_choices = _get_field(spec, "choices")
         raw_description = _get_field(spec, "description")
 
@@ -517,13 +518,13 @@ def generate_signature_usage(
     if not (form.is_bound and form.is_valid() and form_kwargs):
         return None
 
-    non_default_kwargs = {
-        name: value
-        for name, value in form_kwargs.items()
-        if name != "content"
-        and not name.startswith(SLOT_PARAM_PREFIX)
-        and (params.get(name) is None or params[name].default != value)
-    }
+    non_default_kwargs: dict[str, Any] = {}
+    for name, value in form_kwargs.items():
+        if name == "content" or name.startswith(SLOT_PARAM_PREFIX):
+            continue
+        spec = params.get(name)
+        if spec is None or resolve_param_default(spec=spec) != value:
+            non_default_kwargs[name] = value
     signature_kwargs = {**(live_kwargs or {}), **non_default_kwargs}
     if "content" in form_kwargs:
         signature_kwargs["content"] = form_kwargs["content"]

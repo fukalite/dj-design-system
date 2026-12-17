@@ -4,11 +4,13 @@ from enum import Enum
 from typing import Any, Unpack
 
 from django.db import models
+from django.utils.functional import Promise
 
 from dj_design_system.parameters.base import (
     BaseParam,
     BaseParamKwargs,
     generate_str_css_class,
+    resolve_promise,
 )
 from dj_design_system.parameters.numeric import IntParam
 from dj_design_system.parameters.strings import StrParam
@@ -119,7 +121,7 @@ class TextChoicesParam(StrParam):
         description: str | None = None,
         *,
         strip: bool = True,
-        empty_value: str | None = "",
+        empty_value: str | Promise | None = "",
         allow_blank: bool | None = None,
         **kwargs: Unpack[BaseParamKwargs],
     ) -> None:
@@ -169,6 +171,7 @@ class TextChoicesParam(StrParam):
 
     def deserialize(self, value: Any) -> Any:
         """Resolve a TextChoices member from its raw value or member name."""
+        value = resolve_promise(value=value)
         if isinstance(value, self.choices_cls):
             return value
         if self._is_optional_blank(value):
