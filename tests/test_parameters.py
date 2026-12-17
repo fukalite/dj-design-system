@@ -2462,14 +2462,18 @@ class TestDataclassParamAndReconstruction:
                 attr="data-display-compact",
             )
         with pytest.raises(ValueError, match="collides with BaseParam attr/data_attr"):
-
-            class _CollidingComponent(TagComponent):
-                template_format_str = "<div {attrs}></div>"
-                compact = DataclassParam(
-                    _Opts,
-                    bool_data_attrs=("compact",),
-                    data_attr=True,
-                )
+            type(
+                "_CollidingComponent",
+                (TagComponent,),
+                {
+                    "template_format_str": "<div {attrs}></div>",
+                    "compact": DataclassParam(
+                        _Opts,
+                        bool_data_attrs=("compact",),
+                        data_attr=True,
+                    ),
+                },
+            )
 
     def test_dataclass_param_cached_properties_enums_bool_in_str_and_errors(self):
         class _TriFlag(Enum):
