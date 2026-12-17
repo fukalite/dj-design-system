@@ -1,10 +1,11 @@
 import datetime
+import functools
 import io
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
-from enum import Enum
+from enum import Enum, IntEnum
 from types import MappingProxyType
 from typing import Any, Optional
 from unittest import mock
@@ -17,6 +18,7 @@ from django.core.files.images import ImageFile
 from django.core.validators import EmailValidator
 from django.db import models
 from django.utils.functional import Promise, lazy
+from django.utils.functional import cached_property as django_cached_property
 from django.utils.safestring import SafeString, mark_safe
 from django.utils.translation import gettext_lazy as _
 
@@ -2280,6 +2282,256 @@ class TestDataclassParamAndReconstruction:
             req_param.deserialize('{"unknown": 1}')
         with pytest.raises(TypeError, match="Expected _AddressData but got dict"):
             req_param.serialize({"city": "London"})
+
+    def test_dataclass_param_declarative_data_attrs_prefix_and_none_omission(self):
+        class _Density(Enum):
+            COMPACT = "compact"
+            COMFORTABLE = "comfortable"
+
+        @dataclass(frozen=True)
+        class _DisplayOptions:
+            compact: bool | None = None
+            is_elevated: bool | None = None
+            density: _Density | str | None = None
+            columns: int | None = None
+
+            @property
+            def has_density(self) -> bool:
+                return self.density is not None
+
+        class _CardWithOptions(TagComponent):
+            template_format_str = "<div {attrs}></div>"
+            display_opts = DataclassParam(
+                _DisplayOptions,
+                "Display options",
+                required=False,
+                bool_data_attrs=(
+                    "compact",
+                    ("is_elevated", "elevated"),
+                    "has_density",
+                ),
+                str_data_attrs=("density", ("columns", "col_count")),
+                data_attr_prefix="display",
+                attr_style="string",
+            )
+
+        assert (
+            _CardWithOptions.display_opts.get_html_attributes("display_opts", None)
+            == {}
+        )
+        none_ctx = _CardWithOptions(display_opts=None).get_context()
+        assert none_ctx["attrs"] == ""
+        assert "display_opts_attr" not in none_ctx
+
+        partial = _DisplayOptions(
+            compact=True,
+            is_elevated=None,
+            density=_Density.COMPACT,
+            columns=0,
+        )
+        attrs = _CardWithOptions.display_opts.get_html_attributes(
+            "display_opts", partial
+        )
+        assert attrs == {
+            "data-display-compact": True,
+            "data-display-has-density": True,
+            "data-display-density": "compact",
+            "data-display-col-count": 0,
+        }
+        ctx = _CardWithOptions(display_opts=partial).get_context()
+        assert 'data-display-compact="true"' in ctx["display_opts_attr"]
+        assert "data-display-elevated" not in ctx["display_opts_attr"]
+        assert 'data-display-density="compact"' in ctx["display_opts_attr"]
+        assert 'data-display-col-count="0"' in ctx["display_opts_attr"]
+
+    def test_dataclass_param_data_attr_prefix_modes_attr_style_and_allow_empty(self):
+        @dataclass(frozen=True)
+        class _PanelOptions:
+            compact: bool | None = None
+            note: str | None = None
+
+            def __str__(self) -> str:
+                return "panel"
+
+        class _BoolStylePanel(TagComponent):
+            template_format_str = "<section {attrs}></section>"
+            panel_cfg = DataclassParam(
+                _PanelOptions,
+                bool_data_attrs=("compact",),
+                str_data_attrs=("note",),
+                data_attr_prefix=True,
+                attr="aria-label",
+                attr_style="boolean",
+                allow_empty_attr=True,
+            )
+
+        enabled = _PanelOptions(compact=True, note="")
+        enabled_ctx = _BoolStylePanel(panel_cfg=enabled).get_context()
+        assert (
+            enabled_ctx["panel_cfg_attr"]
+            == 'aria-label="panel" data-panel-cfg-compact data-panel-cfg-note=""'
+        )
+
+        disabled = _PanelOptions(compact=False, note=None)
+        disabled_ctx = _BoolStylePanel(panel_cfg=disabled).get_context()
+        assert disabled_ctx["panel_cfg_attr"] == 'aria-label="panel"'
+
+        unprefixed = DataclassParam(
+            _PanelOptions,
+            bool_data_attrs=("compact",),
+            str_data_attrs=("note",),
+            data_attr_prefix=False,
+        )
+        assert unprefixed.data_attr_prefix is None
+        assert unprefixed.get_html_attributes(
+            "panel_cfg", _PanelOptions(compact=False, note="  ")
+        ) == {"data-compact": False}
+
+        underscored_prefix = DataclassParam(
+            _PanelOptions,
+            bool_data_attrs=("compact",),
+            data_attr_prefix="card_ui",
+        )
+        assert underscored_prefix.get_html_attributes(
+            "panel_cfg", _PanelOptions(compact=True)
+        ) == {"data-card-ui-compact": True}
+
+    def test_dataclass_param_data_attrs_init_validation(self):
+        @dataclass(frozen=True)
+        class _Opts:
+            CLASS_FLAG = True
+            compact: bool | None = None
+            density: str | None = None
+
+            def helper_method(self) -> bool:
+                return True
+
+        with pytest.raises(TypeError, match="bool_data_attrs must be a sequence"):
+            DataclassParam(_Opts, bool_data_attrs="compact")
+        with pytest.raises(TypeError, match="bool_data_attrs must be a sequence"):
+            DataclassParam(_Opts, bool_data_attrs=memoryview(b""))  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="str_data_attrs entries must be"):
+            DataclassParam(_Opts, str_data_attrs=[("density", "a", "b")])  # type: ignore[list-item]
+        with pytest.raises(TypeError, match="tuple entries must contain two strings"):
+            DataclassParam(_Opts, bool_data_attrs=[("compact", 1)])  # type: ignore[list-item]
+        with pytest.raises(ValueError, match="must not contain blank names"):
+            DataclassParam(_Opts, bool_data_attrs=[("compact", "   ")])
+        with pytest.raises(ValueError, match="must use ASCII letters"):
+            DataclassParam(_Opts, bool_data_attrs=[("compact", "-compact")])
+        with pytest.raises(ValueError, match="must use ASCII letters"):
+            DataclassParam(_Opts, str_data_attrs=[("density", "a b=c")])
+        with pytest.raises(
+            ValueError, match="references 'missing', which is not a field or property"
+        ):
+            DataclassParam(_Opts, bool_data_attrs=("missing",))
+        with pytest.raises(
+            ValueError,
+            match="references 'helper_method', which is not a field or property",
+        ):
+            DataclassParam(_Opts, bool_data_attrs=("helper_method",))
+        with pytest.raises(
+            ValueError,
+            match="references 'CLASS_FLAG', which is not a field or property",
+        ):
+            DataclassParam(_Opts, bool_data_attrs=("CLASS_FLAG",))
+        with pytest.raises(ValueError, match="data_attr_prefix must not be blank"):
+            DataclassParam(_Opts, data_attr_prefix="   ")
+        with pytest.raises(ValueError, match="must not start with 'data-'"):
+            DataclassParam(_Opts, data_attr_prefix="data-display")
+        with pytest.raises(ValueError, match="must not start with 'data-'"):
+            DataclassParam(_Opts, data_attr_prefix="data_display")
+        with pytest.raises(ValueError, match="must use ASCII letters"):
+            DataclassParam(_Opts, data_attr_prefix="display-")
+        with pytest.raises(
+            TypeError, match="data_attr_prefix must be str, bool, or None"
+        ):
+            DataclassParam(_Opts, data_attr_prefix=123)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="duplicate data attribute 'mode'"):
+            DataclassParam(
+                _Opts,
+                bool_data_attrs=(("compact", "Mode"),),
+                str_data_attrs=(("density", "mode"),),
+            )
+        with pytest.raises(ValueError, match="collides with BaseParam attr/data_attr"):
+            DataclassParam(_Opts, bool_data_attrs=("compact",), data_attr="compact")
+        with pytest.raises(ValueError, match="collides with BaseParam attr/data_attr"):
+            DataclassParam(
+                _Opts,
+                bool_data_attrs=("compact",),
+                data_attr_prefix="display",
+                attr="data-display-compact",
+            )
+        with pytest.raises(ValueError, match="collides with BaseParam attr/data_attr"):
+            type(
+                "_CollidingComponent",
+                (TagComponent,),
+                {
+                    "template_format_str": "<div {attrs}></div>",
+                    "compact": DataclassParam(
+                        _Opts,
+                        bool_data_attrs=("compact",),
+                        data_attr=True,
+                    ),
+                },
+            )
+
+    def test_dataclass_param_cached_properties_enums_bool_in_str_and_errors(self):
+        class _TriFlag(Enum):
+            ON = True
+            OFF = False
+            UNSET = None
+
+        class _Level(IntEnum):
+            HIGH = 3
+
+        @dataclass(frozen=True)
+        class _RichOpts:
+            flag: _TriFlag = _TriFlag.ON
+            toggle: bool = False
+            level: _Level = _Level.HIGH
+            status: _ArticleStatus = _ArticleStatus.DRAFT
+
+            @functools.cached_property
+            def is_std_cached(self) -> bool:
+                return True
+
+            @django_cached_property
+            def is_django_cached(self) -> bool:
+                return True
+
+            @property
+            def broken(self) -> bool:
+                return getattr(self, "nonexistent_internal_attr")
+
+        class _RichComponent(TagComponent):
+            template_format_str = "<div {attrs}></div>"
+            opts = DataclassParam(
+                _RichOpts,
+                bool_data_attrs=("flag", "is_std_cached", "is_django_cached"),
+                str_data_attrs=("toggle", "level", "status"),
+                attr_style="boolean",
+            )
+
+        assert _RichComponent.opts.data_attr_prefix is None
+        ctx = _RichComponent(
+            opts=_RichOpts(flag=_TriFlag.OFF, toggle=False)
+        ).get_context()
+        assert "data-flag" not in ctx["opts_attr"]
+        assert "data-is-std-cached" in ctx["opts_attr"]
+        assert "data-is-django-cached" in ctx["opts_attr"]
+        assert 'data-toggle="false"' in ctx["opts_attr"]
+        assert 'data-level="3"' in ctx["opts_attr"]
+        assert 'data-status="draft"' in ctx["opts_attr"]
+
+        unset_attrs = _RichComponent.opts.get_html_attributes(
+            "opts", _RichOpts(flag=_TriFlag.UNSET, toggle=True)
+        )
+        assert "data-flag" not in unset_attrs
+        assert unset_attrs["data-toggle"] == "true"
+
+        broken_param = DataclassParam(_RichOpts, bool_data_attrs=("broken",))
+        with pytest.raises(AttributeError, match="nonexistent_internal_attr"):
+            broken_param.get_html_attributes("opts", _RichOpts())
 
 
 class _ColorEnum(Enum):
