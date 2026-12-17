@@ -88,6 +88,7 @@ class PlaywrightAssessmentPlugin(AssessmentPlugin):
             component_name=component.qualified_name,
             params=resolved_params,
             variant=spec_variant,
+            resolved=True,
         )
         url = canvas_service.build_canvas_url(
             spec=spec,

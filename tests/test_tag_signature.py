@@ -5,13 +5,19 @@ import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
+from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from django.contrib.auth import get_user_model
 from django.db import models
 
 from dj_design_system.components import BlockComponent, TagComponent
-from dj_design_system.data import BLOCK_CONTENT_PLACEHOLDER, GalleryParameter
+from dj_design_system.data import (
+    BLOCK_CONTENT_PLACEHOLDER,
+    CanvasSpec,
+    GalleryParameter,
+)
 from dj_design_system.gallery import GalleryConfig, Variant
 from dj_design_system.parameters import (
     BoolCSSClassParam,
@@ -29,15 +35,19 @@ from dj_design_system.parameters import (
     TextChoicesParam,
     TimeParam,
     URLParam,
+    UserParam,
     UUIDParam,
 )
 from dj_design_system.parameters.base import BaseParam
+from dj_design_system.services import canvas as canvas_service
+from dj_design_system.services.registry import component_registry
 from dj_design_system.services.tag_signature import (
     generate_current_tag_signature,
     generate_tag_signature,
     generate_usage_examples,
 )
 from dj_design_system.slots import Slot
+from dj_design_system.types import DocVariantConfig, DocVariantStrategy
 
 
 class SimpleTagComponent(TagComponent):
@@ -448,16 +458,27 @@ class TestTagSignatureEdgeCases:
     @pytest.mark.django_db
     def test_model_instance_formats_as_param_name(self):
         """Model instances render as a variable named after the parameter, keyword or positional."""
-        from django.contrib.auth import get_user_model
-
-        from dj_design_system.services.tag_signature import (
-            _format_param_for_tag,
-            _format_positional_arg,
-        )
-
         user = get_user_model().objects.create(username="Cam's account")
-        assert _format_param_for_tag(param_name="author", value=user) == "author=author"
-        assert _format_positional_arg(param_name="author", value=user) == "author"
+
+        class _KeywordAuthorComponent(TagComponent):
+            template_format_str = "<span>{author}</span>"
+            author = UserParam("Author")
+
+        class _PositionalAuthorComponent(TagComponent):
+            template_format_str = "<span>{author}</span>"
+            author = UserParam("Author")
+
+            class Meta:
+                positional_args = ["author"]
+
+        kw_sig = generate_current_tag_signature(
+            component_class=_KeywordAuthorComponent, kwargs={"author": user}
+        )
+        pos_sig = generate_current_tag_signature(
+            component_class=_PositionalAuthorComponent, kwargs={"author": user}
+        )
+        assert kw_sig.minimal == "{% _keyword_author author=author %}"
+        assert pos_sig.minimal == "{% _positional_author author %}"
 
 
 # ---------------------------------------------------------------------------
@@ -537,37 +558,57 @@ class TestSlottedTagSignature:
 
 
 class TestGalleryParameterFormatting:
-    """Test formatting behaviour of the GalleryParameter wrapper."""
+    """Test formatting and resolution behaviour of the GalleryParameter wrapper."""
 
-    def test_format_param_for_tag_with_code(self):
-        from dj_design_system.data import GalleryParameter
-        from dj_design_system.services.tag_signature import _format_param_for_tag
+    def test_keyword_param_with_code_uses_code_expression(self):
+        class _KwUserComponent(TagComponent):
+            template_format_str = "<span>{user}</span>"
+            user = StrParam("User")
 
         param = GalleryParameter(value="raw_value", code="my_var")
-        assert _format_param_for_tag(param_name="user", value=param) == "user=my_var"
+        sig = generate_current_tag_signature(
+            component_class=_KwUserComponent, kwargs={"user": param}
+        )
+        assert sig.minimal == "{% _kw_user user=my_var %}"
+        assert sig.minimal_spec.params == {"user": "raw_value"}
 
-    def test_format_param_for_tag_without_code(self):
-        from dj_design_system.data import GalleryParameter
-        from dj_design_system.services.tag_signature import _format_param_for_tag
+    def test_keyword_param_without_code_quotes_value(self):
+        class _KwUserComponent(TagComponent):
+            template_format_str = "<span>{user}</span>"
+            user = StrParam("User")
 
         param = GalleryParameter(value="raw_value")
-        assert (
-            _format_param_for_tag(param_name="user", value=param) == 'user="raw_value"'
+        sig = generate_current_tag_signature(
+            component_class=_KwUserComponent, kwargs={"user": param}
+        )
+        assert sig.minimal == '{% _kw_user user="raw_value" %}'
+        assert sig.minimal_spec.params == {"user": "raw_value"}
+
+    def test_positional_arg_with_code_uses_code_expression(self):
+        class _PosUserComponent(TagComponent):
+            template_format_str = "<span>{user}</span>"
+            user = StrParam("User")
+
+            class Meta:
+                positional_args = ["user"]
+
+        param = GalleryParameter(value="raw_value", code="my_var")
+        sig = generate_current_tag_signature(
+            component_class=_PosUserComponent, kwargs={"user": param}
+        )
+        assert sig.minimal == "{% _pos_user my_var %}"
+        assert sig.minimal_spec.positional_args == ("raw_value",)
+
+    def test_resolve_gallery_value_unwraps_parameter_and_evaluates_once(self):
+        param = GalleryParameter(value="raw_value", code="my_var")
+        resolved = canvas_service.resolve_gallery_value(val=param)
+        assert resolved == canvas_service.ResolvedParamValue(
+            value="raw_value", code="my_var"
         )
 
-    def test_format_positional_arg_with_code(self):
-        from dj_design_system.data import GalleryParameter
-        from dj_design_system.services.tag_signature import _format_positional_arg
-
-        param = GalleryParameter(value="raw_value", code="my_var")
-        assert _format_positional_arg(param_name="user", value=param) == "my_var"
-
-    def test_unwrap_example(self):
-        from dj_design_system.data import GalleryParameter
-        from dj_design_system.services.tag_signature import _unwrap_example
-
-        param = GalleryParameter(value="raw_value", code="my_var")
-        assert _unwrap_example(param) == "raw_value"
+        once_resolved = canvas_service.resolve_gallery_value(val=lambda: str.upper)
+        assert once_resolved.value is str.upper
+        assert once_resolved.code is None
 
 
 class RequiredKeywordComponent(TagComponent):
@@ -1088,3 +1129,466 @@ class TestParamTemplateFormattingHook:
             },
         )
         assert "starts_at=starts_at" in current.minimal
+
+
+def _mutex_nullable_param_factory(*, param_spec, param_name: str, index: int):
+    del param_spec, index
+    if param_name == "first":
+        return lambda: None
+    return lambda: "chosen_second"
+
+
+class TestCallableVariantKwargs:
+    @pytest.mark.django_db
+    def test_explicit_doc_variant_resolves_model_and_str_callables_once(
+        self, register_gallery_component
+    ):
+        User = get_user_model()
+        user = User.objects.create(username="callable_doc_user")
+        get_active_user = Mock(return_value=user)
+        get_badge_text = Mock(return_value="Pending Tasks (42)")
+
+        class UserBadge(TagComponent):
+            template_format_str = "<span>{user}: {text}</span>"
+            user = UserParam("Active user")
+            text = StrParam("Badge text")
+
+            class Meta:
+                positional_args = ["user"]
+
+        register_gallery_component(
+            UserBadge,
+            "user_badge",
+            GalleryConfig(
+                doc_variants=["active_user"],
+                variants=[
+                    Variant(
+                        name="active_user",
+                        label="Active User",
+                        kwargs={"user": get_active_user, "text": get_badge_text},
+                    ),
+                ],
+            ),
+        )
+
+        examples = generate_usage_examples(component_class=UserBadge)
+        assert len(examples) == 1
+        example = examples[0]
+        assert example.code == '{% user_badge user text="Pending Tasks (42)" %}'
+        assert example.spec.positional_args == (user,)
+        assert example.spec.params == {"text": "Pending Tasks (42)"}
+        assert example.spec.variant == "active_user"
+        assert get_active_user.call_count == 1
+        assert get_badge_text.call_count == 1
+
+    @pytest.mark.django_db
+    def test_gallery_parameter_code_preserved_with_callables(
+        self, register_gallery_component
+    ):
+        User = get_user_model()
+        user = User.objects.create(username="wrapped_callable_user")
+        fetch_user = Mock(return_value=user)
+        build_param = Mock(
+            return_value=GalleryParameter(value="Dynamic label", code="badge_label")
+        )
+
+        class WrappedCard(TagComponent):
+            template_format_str = "<span>{user}: {label}</span>"
+            user = UserParam("User")
+            label = StrParam("Label")
+
+        register_gallery_component(
+            WrappedCard,
+            "wrapped_card",
+            GalleryConfig(
+                doc_variants=["wrapped"],
+                variants=[
+                    Variant(
+                        name="wrapped",
+                        kwargs={
+                            "user": GalleryParameter(
+                                value=fetch_user, code="request.user"
+                            ),
+                            "label": build_param,
+                        },
+                    ),
+                ],
+            ),
+        )
+
+        examples = generate_usage_examples(component_class=WrappedCard)
+        assert len(examples) == 1
+        example = examples[0]
+        assert "user=request.user" in example.code
+        assert "label=badge_label" in example.code
+        assert example.spec.params == {"user": user, "label": "Dynamic label"}
+        assert fetch_user.call_count == 1
+        assert build_param.call_count == 1
+
+    def test_param_defaults_doc_variant_kwargs_content_and_slots_resolve_once(
+        self, register_gallery_component
+    ):
+        get_title = Mock(return_value="Dynamic Card")
+        get_body_slot = Mock(return_value="<p>Dynamic slot body</p>")
+        get_content = Mock(return_value="<p>Dynamic block body</p>")
+
+        class DynamicSlotCard(BlockComponent):
+            title = StrParam("Title")
+            template_format_str = "<div><h1>{title}</h1>{slot_body}</div>"
+
+            class Meta:
+                slots = {"body": Slot(required=True)}
+
+        register_gallery_component(
+            DynamicSlotCard,
+            "dynamic_slot_card",
+            GalleryConfig(
+                param_defaults={"slot__body": get_body_slot},
+                doc_variants=[
+                    DocVariantConfig(
+                        key="minimal",
+                        name="basic",
+                        label="Minimal",
+                        strategy=DocVariantStrategy.MINIMAL,
+                        kwargs={"title": get_title},
+                    )
+                ],
+            ),
+        )
+
+        slot_examples = generate_usage_examples(component_class=DynamicSlotCard)
+        assert len(slot_examples) == 1
+        assert 'title="Dynamic Card"' in slot_examples[0].code
+        assert "<p>Dynamic slot body</p>" in slot_examples[0].code
+        assert slot_examples[0].spec.params["title"] == "Dynamic Card"
+        assert slot_examples[0].spec.params["slot__body"] == "<p>Dynamic slot body</p>"
+
+        class DynamicBox(BlockComponent):
+            template_format_str = "<div>{content}</div>"
+
+        register_gallery_component(
+            DynamicBox,
+            "dynamic_box",
+            GalleryConfig(
+                doc_variants=["filled"],
+                variants=[
+                    Variant(name="filled", kwargs={"content": get_content}),
+                ],
+            ),
+        )
+
+        box_examples = generate_usage_examples(component_class=DynamicBox)
+        assert len(box_examples) == 1
+        assert "<p>Dynamic block body</p>" in box_examples[0].code
+        assert box_examples[0].spec.params["content"] == "<p>Dynamic block body</p>"
+        assert get_title.call_count == 1
+        assert get_body_slot.call_count == 1
+        assert get_content.call_count == 1
+
+    @pytest.mark.django_db
+    def test_generate_current_tag_signature_resolves_callables(self):
+        User = get_user_model()
+        user = User.objects.create(username="current_sig_user")
+
+        class CurrentUserCard(TagComponent):
+            template_format_str = "<div>{user} {note}</div>"
+            user = UserParam("User")
+            note = StrParam("Note")
+
+            class Meta:
+                positional_args = ["user"]
+
+        sig = generate_current_tag_signature(
+            component_class=CurrentUserCard,
+            kwargs={
+                "user": lambda: user,
+                "note": GalleryParameter(
+                    value=lambda: "Resolved note", code="custom_note"
+                ),
+            },
+        )
+        assert sig.minimal == "{% current_user_card user note=custom_note %}"
+        assert sig.minimal_spec.positional_args == (user,)
+        assert sig.minimal_spec.params == {"note": "Resolved note"}
+        assert sig.minimal_spec.resolved is True
+
+    def test_block_content_callable_returning_none_omits_none_literal(
+        self, register_gallery_component
+    ):
+        class EmptyContentBox(BlockComponent):
+            template_format_str = "<div>{content}</div>"
+
+        register_gallery_component(
+            EmptyContentBox,
+            "empty_content_box",
+            GalleryConfig(
+                doc_variants=["empty"],
+                variants=[
+                    Variant(name="empty", kwargs={"content": lambda: None}),
+                ],
+            ),
+        )
+
+        examples = generate_usage_examples(component_class=EmptyContentBox)
+        assert len(examples) == 1
+        example = examples[0]
+        assert BLOCK_CONTENT_PLACEHOLDER in example.code
+        assert "None" not in example.code
+        assert "content" not in example.spec.params
+        preview_url = canvas_service.build_canvas_url(
+            spec=example.spec,
+            base_url="/canvas/",
+            component_class=EmptyContentBox,
+        )
+        assert "content" not in parse_qs(urlsplit(preview_url).query)
+
+    def test_optional_non_blankable_param_callable_returning_none_omitted_from_canvas_url(
+        self, register_gallery_component
+    ):
+        class StrictOptionalCard(TagComponent):
+            template_format_str = "<div>{title}:{note}</div>"
+            title = StrParam("Title", required=False, allow_blank=False)
+            note = StrParam("Note", required=False, allow_blank=False)
+
+            class Meta:
+                positional_args = ["title"]
+
+        register_gallery_component(
+            StrictOptionalCard,
+            "strict_optional_card",
+            GalleryConfig(
+                doc_variants=["empty_optional"],
+                variants=[
+                    Variant(
+                        name="empty_optional",
+                        kwargs={"title": lambda: None, "note": lambda: None},
+                    ),
+                ],
+            ),
+        )
+
+        examples = generate_usage_examples(component_class=StrictOptionalCard)
+        assert len(examples) == 1
+        example = examples[0]
+        assert example.spec.positional_args == (None,)
+        assert example.spec.params == {"note": None}
+        preview_url = canvas_service.build_canvas_url(
+            spec=example.spec,
+            base_url="/canvas/",
+            component_class=StrictOptionalCard,
+        )
+        query = parse_qs(urlsplit(preview_url).query)
+        assert "title" not in query
+        assert "note" not in query
+
+    def test_resolved_canvas_spec_does_not_double_invoke_callable_object(
+        self, register_gallery_component
+    ):
+        class _CallableParam(BaseParam):
+            type = object
+
+            def serialize(self, value):
+                return str(value)
+
+            def deserialize(self, value):
+                return value
+
+        class _CallableToken:
+            def __init__(self) -> None:
+                self.invocations = 0
+
+            def __call__(self) -> str:
+                self.invocations += 1
+                return "INVOKED_BY_MISTAKE"
+
+            def __str__(self) -> str:
+                return "TOKEN_OK"
+
+        token = _CallableToken()
+        make_token = Mock(return_value=token)
+
+        class CallableTokenCard(TagComponent):
+            template_format_str = "<span>{handler}</span>"
+            handler = _CallableParam("Callable token")
+
+        register_gallery_component(
+            CallableTokenCard,
+            "callable_token_card",
+            GalleryConfig(
+                doc_variants=["with_token"],
+                variants=[
+                    Variant(name="with_token", kwargs={"handler": make_token}),
+                ],
+            ),
+        )
+
+        examples = generate_usage_examples(component_class=CallableTokenCard)
+        example = examples[0]
+        assert example.spec.resolved is True
+        assert example.spec.params["handler"] is token
+        assert make_token.call_count == 1
+
+        rendered = canvas_service.render_component(
+            spec=example.spec,
+            registry=component_registry,
+        )
+        assert "TOKEN_OK" in rendered
+        assert token.invocations == 0
+        assert make_token.call_count == 1
+
+        unresolved_spec = CanvasSpec(
+            component_name="callable_token_card",
+            params={"handler": lambda: "FROM_UNRESOLVED_FACTORY"},
+            resolved=False,
+        )
+        rendered_unresolved = canvas_service.render_component(
+            spec=unresolved_spec,
+            registry=component_registry,
+        )
+        assert "FROM_UNRESOLVED_FACTORY" in rendered_unresolved
+
+    def test_param_factory_returning_none_callable_is_skipped_without_blocking_mutex_partner(
+        self, register_gallery_component
+    ):
+        class MutexFactoryCard(TagComponent):
+            template_format_str = "<div>{first}{second}</div>"
+            first = StrParam("First", required=False)
+            second = StrParam("Second", required=False)
+
+            class Meta:
+                mutually_exclusive = [["first", "second"]]
+
+        register_gallery_component(
+            MutexFactoryCard,
+            "mutex_factory_card",
+            GalleryConfig(
+                doc_variants=[
+                    DocVariantConfig(
+                        key="maximal",
+                        name="maximal",
+                        label="Maximal",
+                        strategy=DocVariantStrategy.MAXIMAL,
+                        param_factory=_mutex_nullable_param_factory,
+                    )
+                ]
+            ),
+        )
+
+        examples = generate_usage_examples(component_class=MutexFactoryCard)
+        assert len(examples) == 1
+        example = examples[0]
+        assert "first" not in example.spec.params
+        assert example.spec.params == {"second": "chosen_second"}
+        assert 'second="chosen_second"' in example.code
+        assert "first=" not in example.code
+
+    @pytest.mark.django_db
+    def test_all_slots_and_custom_strategies_keep_required_empty_model_positional_arg(
+        self, register_gallery_component
+    ):
+        class EmptyModelSlotCard(BlockComponent):
+            template_format_str = "<div>{user}{slot_body}</div>"
+            user = UserParam("User")
+
+            class Meta:
+                positional_args = ["user"]
+                slots = {
+                    "body": Slot(required=True),
+                    "footer": Slot(required=False),
+                }
+
+        register_gallery_component(
+            EmptyModelSlotCard,
+            "empty_model_slot_card",
+            GalleryConfig(
+                doc_variants=[
+                    DocVariantConfig(
+                        key="all_slots",
+                        name="all_slots",
+                        label="All slots",
+                        strategy=DocVariantStrategy.ALL_SLOTS,
+                    ),
+                    DocVariantConfig(
+                        key="custom_empty",
+                        name="custom_empty",
+                        label="Custom",
+                        strategy=DocVariantStrategy.CUSTOM,
+                    ),
+                ]
+            ),
+        )
+
+        examples = generate_usage_examples(component_class=EmptyModelSlotCard)
+        assert len(examples) == 2
+        for example in examples:
+            assert "{% empty_model_slot_card user %}" in example.code
+            assert example.spec.positional_args == (None,)
+
+    def test_slotted_block_ignores_content_key_without_invoking_callable(
+        self, register_gallery_component
+    ):
+        unexpected_content = Mock(return_value="leaked")
+
+        class SlottedNoContentCard(BlockComponent):
+            template_format_str = "<div>{slot_body}</div>"
+
+            class Meta:
+                slots = {"body": Slot(required=True)}
+
+        register_gallery_component(
+            SlottedNoContentCard,
+            "slotted_no_content_card",
+            GalleryConfig(
+                param_defaults={"content": unexpected_content},
+                doc_variants=["basic", "explicit"],
+                variants=[
+                    Variant(
+                        name="explicit",
+                        kwargs={
+                            "slot__body": "Body",
+                            "content": unexpected_content,
+                        },
+                    ),
+                ],
+            ),
+        )
+
+        examples = generate_usage_examples(component_class=SlottedNoContentCard)
+        assert len(examples) == 2
+        for example in examples:
+            assert "content=" not in example.code
+            assert "content" not in example.spec.params
+
+        current = generate_current_tag_signature(
+            component_class=SlottedNoContentCard,
+            kwargs={"slot__body": "Body", "content": unexpected_content},
+        )
+        assert "content=" not in current.minimal
+        assert "content" not in current.minimal_spec.params
+        assert unexpected_content.call_count == 0
+
+    def test_falsy_non_empty_slot_override_is_preserved(
+        self, register_gallery_component
+    ):
+        class CounterSlotCard(BlockComponent):
+            template_format_str = "<div>{slot_count}</div>"
+
+            class Meta:
+                slots = {"count": Slot(required=True)}
+
+        register_gallery_component(
+            CounterSlotCard,
+            "counter_slot_card",
+            GalleryConfig(
+                doc_variants=["zero"],
+                variants=[
+                    Variant(name="zero", kwargs={"slot__count": lambda: 0}),
+                ],
+            ),
+        )
+
+        examples = generate_usage_examples(component_class=CounterSlotCard)
+        assert len(examples) == 1
+        example = examples[0]
+        assert '{% slot "count" %}0{% endslot %}' in example.code
+        assert example.spec.params["slot__count"] == 0
