@@ -2,10 +2,11 @@ import copy
 import dataclasses
 import json
 import types
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, ClassVar, TypedDict
 
 from django.core.exceptions import ValidationError
+from django.utils.functional import Promise
 from django.utils.html import escape
 
 
@@ -89,12 +90,40 @@ def generate_str_css_class(value: Any) -> list[str]:
     return []
 
 
+def resolve_promise(*, value: Any) -> Any:
+    """Unwrap Django Promise proxies without coercing non-string lazy values."""
+    if not isinstance(value, Promise):
+        return value
+    seen: dict[int, Promise] = {}
+    while isinstance(value, Promise):
+        cast_fn = getattr(value, "_proxy____cast", None)
+        if not callable(cast_fn):
+            return str(value)
+        obj_id = id(value)
+        if obj_id in seen:
+            raise ValueError("Cyclic Promise cannot be resolved.")
+        seen[obj_id] = value
+        value = cast_fn()
+    return value
+
+
+def resolve_param_default(*, spec: Any) -> Any:
+    """Resolve a parameter spec's default, supporting BaseParam, mappings, and DTOs."""
+    if isinstance(spec, Mapping):
+        return spec.get("default")
+    resolver = getattr(spec, "resolve_default", None)
+    if callable(resolver):
+        return resolver()
+    return getattr(spec, "default", None)
+
+
 def should_omit_attr_value(
     value: Any,
     *,
     allow_empty_attr: bool = False,
 ) -> bool:
     """Return True when an HTML attribute value should be omitted from markup."""
+    value = resolve_promise(value=value)
     if value is None:
         return True
     if allow_empty_attr:
@@ -105,9 +134,11 @@ def should_omit_attr_value(
 class BaseParam:
     """Descriptor defining a typed, validated component parameter.
 
-    Parameters own their lifecycle (``clean`` -> ``validate``), type label
-    (``type_name``), wire serialisation (``serialize`` / ``deserialize``), and
-    template snippet formatting (``format_for_template``). Custom subclasses
+    Parameters own their lifecycle (``clean`` -> ``validate`` / ``serialize``),
+    type label (``type_name``), wire serialisation (``serialize`` /
+    ``_serialize_value`` / ``deserialize``), and template snippet formatting
+    (``format_for_template``). Custom subclasses may override ``_serialize_value``
+    to customise wire encoding while preserving ``clean`` and type checks, and
     may optionally define ``get_form_field(self, name: str)`` to override
     sandbox form field construction.
     """
@@ -175,11 +206,19 @@ class BaseParam:
             self.choices = cleaned_choices
 
         if default is not MISSING:
-            cleaned_default = self.clean(default)
-            self.validate(cleaned_default)
-            self.default = cleaned_default
+            self.default = self._prepare_default(default)
         else:
             self.default = None
+
+    def _prepare_default(self, default: Any) -> Any:
+        """Clean and validate a declared default value at parameter definition time."""
+        cleaned_default = self.clean(default)
+        self.validate(cleaned_default)
+        return cleaned_default
+
+    def resolve_default(self) -> Any:
+        """Return the normalised default value for runtime inspection and access."""
+        return self.default
 
     @property
     def type_name(self) -> str:
@@ -187,10 +226,11 @@ class BaseParam:
         return format_type_name(self.type)
 
     def clean(self, value: Any) -> Any:
-        """Normalise an incoming value prior to validation.
+        """Normalise an incoming value prior to validation and serialisation.
 
         Subclasses overriding ``clean`` should pass ``None`` through unchanged
-        (or raise explicitly) so ``validate`` enforces ``required=True``.
+        (or raise explicitly) so ``validate`` and ``serialize`` enforce
+        ``required=True``.
         """
         return value
 
@@ -229,14 +269,33 @@ class BaseParam:
         """Return True when value is None or blank text on an optional parameter."""
         if self.required:
             return False
+        value = resolve_promise(value=value)
         return value is None or (isinstance(value, str) and not value.strip())
 
-    def serialize(self, value: Any) -> str:
-        """Serialise a typed Python value to its external string wire representation."""
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
+        """Encode a cleaned, type-validated Python value to its wire string."""
         return str(value)
+
+    def serialize(self, value: Any) -> str:
+        """Serialise a Python value to its external string wire representation.
+
+        Runs ``clean(value)``, returns ``""`` when the cleaned value is ``None``
+        on an optional parameter, enforces ``_validate_type(cleaned)`` (without
+        running domain bounds, choices, or custom validators from
+        ``validate()``), and delegates encoding to ``_serialize_value(cleaned)``.
+        Subclasses customising wire encoding should override
+        ``_serialize_value()`` so cleaning and type checks remain intact.
+
+        Raises:
+            TypeError: When the cleaned value does not match ``type`` (including
+                ``None`` on a required parameter).
+            ValueError: When ``clean()`` rejects a malformed input value.
+        """
+        cleaned = self.clean(value)
+        if cleaned is None and not self.required:
+            return ""
+        self._validate_type(cleaned)
+        return self._serialize_value(cleaned)
 
     def deserialize(self, value: Any) -> Any:
         """Deserialise a wire string or JSON primitive into a Python value."""
@@ -244,6 +303,7 @@ class BaseParam:
 
     def format_for_template(self, param_name: str, value: Any) -> str:
         """Format a parameter value for Django template tag documentation snippets."""
+        value = resolve_promise(value=value)
         if isinstance(value, bool):
             return str(value)
         if isinstance(value, str):
@@ -257,8 +317,9 @@ class BaseParam:
             docstr += f": {self.type_name}"
         else:
             docstr += f": Optional[{self.type_name}]"
-        if self.default is not None:
-            docstr += f" (default: {self.default})"
+        resolved_default = self.resolve_default()
+        if resolved_default is not None:
+            docstr += f" (default: {resolved_default})"
         elif self.default_factory is not None:
             factory_name = getattr(
                 self.default_factory, "__name__", str(self.default_factory)
@@ -278,6 +339,7 @@ class BaseParam:
 
     def get_html_attributes(self, param_name: str, value: Any) -> dict[str, Any]:
         """Return HTML attributes derived from the parameter value."""
+        value = resolve_promise(value=value)
         if should_omit_attr_value(value, allow_empty_attr=self.allow_empty_attr):
             return {}
         attrs: dict[str, Any] = {}
@@ -330,27 +392,43 @@ class BaseParam:
         self.private_name = f"_{name}"
         self._default_cache_name = f"_default_{name}"
 
+    def _has_dynamic_default(self) -> bool:
+        """Return True when ``self.default`` requires per-instance evaluation."""
+        return False
+
+    def _get_or_cache_default(
+        self,
+        obj: Any,
+        *,
+        resolver: Callable[[], Any],
+    ) -> Any:
+        if not self._default_cache_name:
+            return resolver()
+        if not hasattr(obj, self._default_cache_name):
+            setattr(obj, self._default_cache_name, resolver())
+        return getattr(obj, self._default_cache_name)
+
+    def _resolve_factory_default(self) -> Any:
+        assert self.default_factory is not None
+        factory_value = self.clean(self.default_factory())
+        self.validate(factory_value)
+        return factory_value
+
     def __get__(self, obj: Any, objtype: Any = None) -> Any:
         if obj is None:
             return self
         if hasattr(obj, self.private_name):
             return getattr(obj, self.private_name)
         if self.default_factory is not None:
-            if not self._default_cache_name:
-                factory_value = self.clean(self.default_factory())
-                self.validate(factory_value)
-                return factory_value
-            if not hasattr(obj, self._default_cache_name):
-                factory_value = self.clean(self.default_factory())
-                self.validate(factory_value)
-                setattr(obj, self._default_cache_name, factory_value)
-            return getattr(obj, self._default_cache_name)
+            return self._get_or_cache_default(
+                obj, resolver=self._resolve_factory_default
+            )
+        if self._has_dynamic_default():
+            return self._get_or_cache_default(obj, resolver=self.resolve_default)
         if isinstance(self.default, MUTABLE_DEFAULT_TYPES):
-            if not self._default_cache_name:
-                return copy.copy(self.default)
-            if not hasattr(obj, self._default_cache_name):
-                setattr(obj, self._default_cache_name, copy.copy(self.default))
-            return getattr(obj, self._default_cache_name)
+            return self._get_or_cache_default(
+                obj, resolver=lambda: copy.copy(self.default)
+            )
         return self.default
 
     def __set__(self, obj: Any, value: Any) -> None:

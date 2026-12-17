@@ -35,6 +35,7 @@ from dj_design_system.parameters import (
 )
 from dj_design_system.parameters.base import (
     is_dataclass_instance,
+    resolve_promise,
     serialize_json_value,
 )
 from dj_design_system.slots import SLOT_PARAM_PREFIX
@@ -93,7 +94,14 @@ class EnumChoiceField(forms.TypedChoiceField):
         return super().prepare_value(value)
 
 
-class SchemeURLField(forms.URLField):
+class PromiseCharField(forms.CharField):
+    """CharField that resolves Django Promise empty_value proxies on clean."""
+
+    def to_python(self, value: Any) -> Any:
+        return resolve_promise(value=super().to_python(value))
+
+
+class SchemeURLField(forms.URLField, PromiseCharField):
     """URLField enforcing a URLParam's configured allowed schemes."""
 
     default_validators: list[Any] = []
@@ -187,7 +195,7 @@ def _build_str_field(spec: StrParam, name: str) -> forms.Field:
     common = build_common_field_kwargs(spec=spec, name=name)
     if spec.choices:
         return _build_choice_field(spec=spec, common=common)
-    return forms.CharField(
+    return PromiseCharField(
         strip=spec.strip,
         empty_value=spec.empty_value,
         **common,
@@ -200,7 +208,7 @@ def _build_url_field(spec: URLParam, name: str) -> forms.Field:
     if spec.choices:
         return _build_choice_field(spec=spec, common=common)
     if spec.allow_relative:
-        return forms.CharField(
+        return PromiseCharField(
             strip=spec.strip,
             empty_value=spec.empty_value,
             **common,

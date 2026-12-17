@@ -4,11 +4,13 @@ from enum import Enum
 from typing import Any, Unpack
 
 from django.db import models
+from django.utils.functional import Promise
 
 from dj_design_system.parameters.base import (
     BaseParam,
     BaseParamKwargs,
     generate_str_css_class,
+    resolve_promise,
 )
 from dj_design_system.parameters.numeric import IntParam
 from dj_design_system.parameters.strings import StrParam
@@ -47,11 +49,8 @@ class EnumParam(BaseParam):
             return generate_str_css_class(unwrapped)
         return super().get_css_classes(param_name, value)
 
-    def serialize(self, value: Any) -> str:
-        """Serialise an Enum member using its underlying ``.value``."""
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
+        """Encode an Enum member using its underlying ``.value``."""
         return str(value.value)
 
     def deserialize(self, value: Any) -> Any:
@@ -122,7 +121,7 @@ class TextChoicesParam(StrParam):
         description: str | None = None,
         *,
         strip: bool = True,
-        empty_value: str | None = "",
+        empty_value: str | Promise | None = "",
         allow_blank: bool | None = None,
         **kwargs: Unpack[BaseParamKwargs],
     ) -> None:
@@ -167,14 +166,12 @@ class TextChoicesParam(StrParam):
         super()._validate_value(value)
         _validate_choices_member(value=value, choices_cls=self.choices_cls)
 
-    def serialize(self, value: Any) -> str:
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
         return str(value.value) if isinstance(value, Enum) else str(value)
 
     def deserialize(self, value: Any) -> Any:
         """Resolve a TextChoices member from its raw value or member name."""
+        value = resolve_promise(value=value)
         if isinstance(value, self.choices_cls):
             return value
         if self._is_optional_blank(value):
@@ -235,10 +232,7 @@ class IntegerChoicesParam(IntParam):
         super()._validate_value(value)
         _validate_choices_member(value=value, choices_cls=self.choices_cls)
 
-    def serialize(self, value: Any) -> str:
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
         return str(value.value) if isinstance(value, Enum) else str(value)
 
     def deserialize(self, value: Any) -> Any:

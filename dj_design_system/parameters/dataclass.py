@@ -204,11 +204,8 @@ class DataclassParam(BaseParam):
         self.type = dataclass_type
         super().__init__(description=description, **kwargs)
 
-    def serialize(self, value: Any) -> str:
-        """Serialise a dataclass instance to a JSON object string."""
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
+        """Encode a dataclass instance to a JSON object string."""
         return serialize_json_value(dataclasses.asdict(value))
 
     def deserialize(self, value: Any) -> Any:

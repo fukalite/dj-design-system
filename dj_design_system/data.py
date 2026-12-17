@@ -9,6 +9,7 @@ from typing import Any, Type
 
 from dj_design_system.exceptions import InvalidTagType, RemovedInDjDS10Warning
 from dj_design_system.gallery import GalleryConfig, Variant, load_gallery_config
+from dj_design_system.parameters.base import resolve_param_default
 from dj_design_system.types import FlattenStrategy, NodeType, TagType
 
 
@@ -442,7 +443,7 @@ class ParamSpecData:
                 if raw_type_name
                 else format_param_type_name(param_type)
             ),
-            default=getattr(spec_param, "default", None),
+            default=resolve_param_default(spec=spec_param),
             choices=getattr(spec_param, "choices", None),
         )
 
