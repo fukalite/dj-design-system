@@ -175,7 +175,7 @@ Pick the narrowest descriptor that matches what your component needs:
 
 ### Dataclasses, Enums, and Django Choices
 
-- `DataclassParam(MyDataclass)` requires a `MyDataclass` instance in Python and handles JSON wire serialisation and recursive reconstruction (nested dataclasses, `Optional`, `list`, `tuple`, `dict`, and custom `from_dict()` classmethods) across the gallery canvas, sandbox form, and REST API.
+- `DataclassParam(MyDataclass)` requires a `MyDataclass` instance in Python and handles JSON wire serialisation and recursive reconstruction (nested dataclasses, `Optional`, `list`, `tuple`, `dict`, and custom `from_dict()` classmethods) across the gallery canvas, sandbox form, and REST API. Declare `bool_data_attrs`, `str_data_attrs` (field, `@property`, or `@cached_property` names, or `(field, attr_name)` tuples), and an optional `data_attr_prefix` (`str`, `True` for the parameter name, or `None`/`False`) to emit `data-*` attributes without subclassing. `None` values are omitted, `Enum` values unwrap to `.value`, and `attr_style` and `allow_empty_attr` apply as usual. Set `data_attr_prefix` (for example `data_attr_prefix=True`) when multiple parameters on the same component contribute to `{attrs}` so emitted `data-*` names stay distinct.
 - `EnumParam(MyEnum)` requires a `MyEnum` member in Python and emits `.value` in HTML attributes, CSS classes, and wire URLs.
 - `TextChoicesParam(MyTextChoices)` and `IntegerChoicesParam(MyIntegerChoices)` accept either an enum member or the raw Django model-field primitive (`str` / non-bool `int`), coercing valid primitives into the `Choices` member so `.label` stays available in templates and sandbox dropdowns display human-readable labels.
 
