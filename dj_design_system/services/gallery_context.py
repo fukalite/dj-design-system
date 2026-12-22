@@ -264,18 +264,19 @@ def get_form_and_sandbox_spec(
     pos_args = component_class.get_positional_args()
 
     if active_variant:
-        initial_data = canvas_service.merge_variant_params(
-            component_class,
+        raw_variant_kwargs = canvas_service.merge_variant_params(
+            component_class=component_class,
             config=config,
             variant=active_variant,
-            resolve_values=True,
+            resolve_values=False,
         )
         tag_signature_service.validate_explicit_variant(
             component_class=component_class,
             variant=active_variant,
-            merged_kwargs=initial_data,
+            merged_kwargs=raw_variant_kwargs,
             config=config,
         )
+        initial_data = canvas_service.resolve_param_values(params=raw_variant_kwargs)
     else:
         for i, val in enumerate(tag_signature.maximal_spec.positional_args):
             if i < len(pos_args):
@@ -672,7 +673,7 @@ def build_component_page_context(
         context["variant_preview_url"] = variant_preview_url
 
         variant_sig_kwargs = canvas_service.merge_variant_params(
-            component_class,
+            component_class=component_class,
             config=config,
             variant=active_variant,
         )

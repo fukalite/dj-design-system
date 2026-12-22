@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple, cast
 
@@ -11,7 +11,11 @@ from django.db.models import Model
 
 from dj_design_system.components import BaseComponent, BlockComponent
 from dj_design_system.components.base import get_own_meta
-from dj_design_system.data import BLOCK_CONTENT_PLACEHOLDER, CanvasSpec
+from dj_design_system.data import (
+    BLOCK_CONTENT_PLACEHOLDER,
+    CanvasSpec,
+    GalleryParameter,
+)
 from dj_design_system.exceptions import ComponentDoesNotExist
 from dj_design_system.gallery import GalleryConfig, Variant
 from dj_design_system.parameters import (
@@ -21,8 +25,9 @@ from dj_design_system.parameters import (
     StrParam,
     URLParam,
 )
-from dj_design_system.parameters.instance import instance_param_names
+from dj_design_system.parameters.base import BaseParam
 from dj_design_system.parameters.model import ModelParam
+from dj_design_system.services import canvas as canvas_service
 from dj_design_system.services import config as config_service
 from dj_design_system.services.component import derive_name, get_meta_name
 from dj_design_system.services.registry import component_registry
@@ -123,41 +128,82 @@ def _generate_example_value(
     return param_spec.default if param_spec.default is not None else None
 
 
-def _format_param_for_tag(
-    *, param_name: str, value: Any, param_spec: Any = None
-) -> str:
-    """Format a parameter and value for template tag syntax."""
-    formatted_val = _format_positional_arg(
-        param_name=param_name, value=value, param_spec=param_spec
-    )
-    return f"{param_name}={formatted_val}"
-
-
-def _format_positional_arg(
-    *, param_name: str, value: Any, param_spec: Any = None
-) -> str:
-    """Format a positional argument value (without parameter name).
-
-    Delegates to ``param_spec.format_for_template()`` when available so
-    non-literal Python objects render as template context variable names.
-    """
-    from dj_design_system.data import GalleryParameter
-
+def _unwrap_gallery_parameter(*, value: Any) -> Any:
+    """Unwrap a GalleryParameter wrapper without invoking callables."""
     if isinstance(value, GalleryParameter):
-        if value.code is not None:
-            return value.code
-        value = value.value
+        return value.value
+    return value
 
-    if param_spec is not None and hasattr(param_spec, "format_for_template"):
-        return param_spec.format_for_template(param_name, value)
 
-    if isinstance(value, bool):
-        return str(value)
-    if isinstance(value, str):
-        return f'"{value}"'
-    if isinstance(value, Model):
-        return param_name
-    return str(value)
+def _format_resolved_value(
+    *,
+    param_name: str,
+    resolved: canvas_service.ResolvedParamValue,
+    param_spec: BaseParam | None = None,
+    include_name: bool = False,
+) -> str:
+    """Format an already-resolved argument value for Django template tag syntax."""
+    if resolved.code is not None:
+        formatted = resolved.code
+    elif param_spec is not None:
+        formatted = param_spec.format_for_template(param_name, resolved.value)
+    elif isinstance(resolved.value, bool):
+        formatted = str(resolved.value)
+    elif isinstance(resolved.value, str):
+        formatted = f'"{resolved.value}"'
+    elif isinstance(resolved.value, Model):
+        formatted = param_name
+    else:
+        formatted = str(resolved.value)
+    return f"{param_name}={formatted}" if include_name else formatted
+
+
+def _resolve_and_format_arg(
+    *,
+    param_name: str,
+    raw_value: Any,
+    param_spec: BaseParam | None = None,
+    include_name: bool = False,
+) -> tuple[canvas_service.ResolvedParamValue, str]:
+    """Resolve a raw parameter value once and format it for Django template syntax."""
+    resolved = canvas_service.resolve_gallery_value(val=raw_value)
+    formatted = _format_resolved_value(
+        param_name=param_name,
+        resolved=resolved,
+        param_spec=param_spec,
+        include_name=include_name,
+    )
+    return resolved, formatted
+
+
+def _resolve_content_override(*, raw_content: Any) -> tuple[Any, str | None]:
+    """Resolve block content once into (spec_value, snippet_text), guarding None."""
+    if raw_content is None:
+        return None, None
+    resolved = canvas_service.resolve_gallery_value(val=raw_content)
+    if resolved.code is not None:
+        return resolved.value, resolved.code
+    if resolved.value is not None:
+        return resolved.value, str(resolved.value)
+    return None, None
+
+
+def _resolve_slot_overrides(
+    *, slot_overrides: Mapping[str, Any]
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Resolve slot override values once into snippet text and spec values."""
+    snippet_overrides: dict[str, str] = {}
+    spec_overrides: dict[str, Any] = {}
+    for key, raw_val in slot_overrides.items():
+        resolved = canvas_service.resolve_gallery_value(val=raw_val)
+        spec_overrides[key] = resolved.value
+        if resolved.code is not None:
+            snippet_overrides[key] = resolved.code
+        elif resolved.value is not None and resolved.value != "":
+            snippet_overrides[key] = str(resolved.value)
+        else:
+            snippet_overrides[key] = ""
+    return snippet_overrides, spec_overrides
 
 
 def _split_tag_params(params_str: str) -> list[str]:
@@ -311,7 +357,7 @@ def _resolve_slot_placeholder(
 def _build_slot_lines(
     component_class: type[BlockComponent],
     required_only: bool,
-    slot_overrides: dict[str, Any] | None = None,
+    slot_overrides: Mapping[str, str] | None = None,
     *,
     defaults_only: bool = False,
     slot_factory: Callable[..., Any] | None = None,
@@ -323,7 +369,7 @@ def _build_slot_lines(
     for name, slot in slots.items():
         override_key = f"{SLOT_PARAM_PREFIX}{name}"
         if override_key in slot_overrides:
-            value = _unwrap_example(slot_overrides[override_key])
+            value = slot_overrides[override_key]
             if value:
                 lines.append(f'  {{% slot "{name}" %}}{value}{{% endslot %}}')
             continue
@@ -390,6 +436,79 @@ def _build_current_non_slotted_raw(
     return _format_multiline_example(raw, is_block, component_name)
 
 
+@dataclass(frozen=True, slots=True)
+class _ResolvedBlockOverrides:
+    """Resolved slot and block-content overrides split into snippet and spec values."""
+
+    snippet_slots: dict[str, str]
+    spec_slots: dict[str, Any]
+    content_value: Any
+    content_snippet: str | None
+
+
+def _extract_block_overrides(
+    *,
+    source: dict[str, Any],
+    is_block: bool,
+    is_slotted: bool,
+) -> _ResolvedBlockOverrides:
+    """Pop and resolve slot and block-content overrides from *source*."""
+    raw_slots = {
+        k: source.pop(k) for k in list(source.keys()) if k.startswith(SLOT_PARAM_PREFIX)
+    }
+    snippet_slots, spec_slots = (
+        _resolve_slot_overrides(slot_overrides=raw_slots) if is_slotted else ({}, {})
+    )
+    raw_content = source.pop("content", None) if is_block else None
+    content_value, content_snippet = (
+        _resolve_content_override(raw_content=raw_content)
+        if is_block and not is_slotted
+        else (None, None)
+    )
+    return _ResolvedBlockOverrides(
+        snippet_slots=snippet_slots,
+        spec_slots=spec_slots,
+        content_value=content_value,
+        content_snippet=content_snippet,
+    )
+
+
+def _resolve_explicit_args(
+    *,
+    kwargs: Mapping[str, Any],
+    positional_args: Sequence[str],
+    params: Mapping[str, BaseParam],
+) -> tuple[list[str], list[Any], list[str], dict[str, Any]]:
+    """Resolve and format explicit positional and keyword argument mappings once."""
+    pos_formatted: list[str] = []
+    pos_values: list[Any] = []
+    for name in positional_args:
+        if name in kwargs:
+            resolved, formatted = _resolve_and_format_arg(
+                param_name=name,
+                raw_value=kwargs[name],
+                param_spec=params.get(name),
+            )
+            pos_formatted.append(formatted)
+            pos_values.append(resolved.value)
+
+    kw_formatted: list[str] = []
+    kw_values: dict[str, Any] = {}
+    for name, raw_val in kwargs.items():
+        if name in positional_args:
+            continue
+        resolved, formatted = _resolve_and_format_arg(
+            param_name=name,
+            raw_value=raw_val,
+            param_spec=params.get(name),
+            include_name=True,
+        )
+        kw_formatted.append(formatted)
+        kw_values[name] = resolved.value
+
+    return pos_formatted, pos_values, kw_formatted, kw_values
+
+
 def generate_current_tag_signature(
     component_class: type[BaseComponent],
     kwargs: dict[str, Any],
@@ -406,51 +525,49 @@ def generate_current_tag_signature(
     is_slotted = is_block and cast(type[BlockComponent], component_class).has_slots()
     block_class = cast(type[BlockComponent], component_class) if is_block else None
 
-    positional = [
-        _format_positional_arg(
-            param_name=name, value=kwargs[name], param_spec=params.get(name)
-        )
-        for name in positional_args
-        if name in kwargs
-    ]
-
-    keyword = [
-        _format_param_for_tag(param_name=name, value=value, param_spec=params.get(name))
-        for name, value in kwargs.items()
-        if name not in positional_args
-        and not name.startswith(SLOT_PARAM_PREFIX)
-        and (not is_block or name != "content")
-    ]
+    working_kwargs = dict(kwargs)
+    block_overrides = _extract_block_overrides(
+        source=working_kwargs,
+        is_block=is_block,
+        is_slotted=is_slotted,
+    )
+    positional, positional_values, keyword, keyword_values = _resolve_explicit_args(
+        kwargs=working_kwargs,
+        positional_args=positional_args,
+        params=params,
+    )
 
     args_str = " ".join(positional + keyword)
 
     if is_slotted:
         assert block_class is not None
         slot_kwargs = {
-            k[len(SLOT_PARAM_PREFIX) :]: v
-            for k, v in kwargs.items()
-            if k.startswith(SLOT_PARAM_PREFIX)
+            k[len(SLOT_PARAM_PREFIX) :]: text
+            for k, text in block_overrides.snippet_slots.items()
         }
         formatted = _build_current_slotted_raw(
-            component_name, args_str, slot_kwargs, block_class
+            component_name=component_name,
+            args_str=args_str,
+            slot_kwargs=slot_kwargs,
+            block_class=block_class,
         )
     else:
         formatted = _build_current_non_slotted_raw(
-            component_name, args_str, is_block, kwargs.get("content")
+            component_name=component_name,
+            args_str=args_str,
+            is_block=is_block,
+            content_val=block_overrides.content_snippet,
         )
 
     highlighted = highlight_code(formatted)
 
-    positional_values = tuple(
-        kwargs[name] for name in positional_args if name in kwargs
-    )
-    keyword_values = {
-        name: value for name, value in kwargs.items() if name not in positional_args
-    }
+    spec_params: dict[str, Any] = {**keyword_values, **block_overrides.spec_slots}
+    if is_block and not is_slotted and block_overrides.content_value is not None:
+        spec_params["content"] = block_overrides.content_value
     spec = CanvasSpec(
         component_name=canvas_component_name or component_name,
-        params=keyword_values,
-        positional_args=positional_values,
+        params=spec_params,
+        positional_args=tuple(positional_values),
     )
 
     return TagSignature(
@@ -471,7 +588,7 @@ def _build_sig_raw(
     is_slotted: bool,
     block_class: type[BlockComponent] | None,
     required_only: bool,
-    slot_overrides: dict[str, Any] | None = None,
+    slot_overrides: Mapping[str, str] | None = None,
     content_override: str | None = None,
     *,
     defaults_only: bool = False,
@@ -514,182 +631,123 @@ def _build_sig_raw(
         return _format_multiline_example(opening, is_block, component_name)
 
 
-def _unwrap_example(value: Any) -> Any:
-    from dj_design_system.data import GalleryParameter
-
-    if isinstance(value, GalleryParameter):
-        return value.value
-    return value
-
-
-def _content_code(value: Any) -> str:
-    from dj_design_system.data import GalleryParameter
-
-    if isinstance(value, GalleryParameter):
-        if value.code is not None:
-            return value.code
-        return str(value.value)
-    return str(value)
-
-
-def _build_minimal_positional_values(
-    positional_args: list[str],
-    params: dict[str, Any],
-    overrides: dict[str, Any],
+def _select_generated_value(
     *,
+    spec: BaseParam,
+    param_name: str,
+    str_index: int,
+    strategy: DocVariantStrategy,
+    param_factory: Callable[..., Any] | None = None,
+) -> tuple[Any, int]:
+    """Select an auto-generated raw value for *spec* under *strategy*.
+
+    Returns ``(raw_value, next_str_index)``.
+    """
+    if (
+        strategy == DocVariantStrategy.DEFAULTS
+        and spec.default is not None
+        and spec.default != ""
+    ):
+        return spec.default, str_index
+
+    if strategy == DocVariantStrategy.MAXIMAL or spec.required:
+        raw_val = _generate_example_value(
+            param_spec=spec,
+            param_name=param_name,
+            str_example_index=str_index,
+            param_factory=param_factory,
+        )
+        next_index = str_index + 1 if isinstance(spec, StrParam) else str_index
+        return raw_val, next_index
+
+    return None, str_index
+
+
+def _build_positional_values(
+    *,
+    positional_args: Sequence[str],
+    params: Mapping[str, BaseParam],
+    overrides: Mapping[str, Any],
+    strategy: DocVariantStrategy,
     param_factory: Callable[..., Any] | None = None,
 ) -> tuple[list[str], list[Any], int]:
-    minimal_positional = []
-    minimal_positional_values = []
+    formatted_args: list[str] = []
+    resolved_values: list[Any] = []
     str_index = 0
     for arg_name in positional_args:
         if arg_name in overrides:
-            value = overrides[arg_name]
-            minimal_positional.append(
-                _format_positional_arg(
-                    param_name=arg_name,
-                    value=value,
-                    param_spec=params.get(arg_name),
-                )
+            resolved, formatted = _resolve_and_format_arg(
+                param_name=arg_name,
+                raw_value=overrides[arg_name],
+                param_spec=params.get(arg_name),
             )
-            minimal_positional_values.append(_unwrap_example(value))
+            formatted_args.append(formatted)
+            resolved_values.append(resolved.value)
             continue
 
-        if arg_name in params:
-            spec = params[arg_name]
-            if spec.required:
-                value = _generate_example_value(
-                    spec, arg_name, str_index, param_factory=param_factory
-                )
-                if isinstance(spec, StrParam):
-                    str_index += 1
-                minimal_positional.append(
-                    _format_positional_arg(
-                        param_name=arg_name, value=value, param_spec=spec
-                    )
-                )
-                minimal_positional_values.append(_unwrap_example(value))
-    return minimal_positional, minimal_positional_values, str_index
+        spec = params.get(arg_name)
+        if spec is None:
+            continue
+        raw_val, str_index = _select_generated_value(
+            spec=spec,
+            param_name=arg_name,
+            str_index=str_index,
+            strategy=strategy,
+            param_factory=param_factory,
+        )
+        keep_none = (
+            strategy not in (DocVariantStrategy.MAXIMAL, DocVariantStrategy.DEFAULTS)
+            and spec.required
+        )
+        if raw_val is None and not keep_none:
+            continue
+        resolved, formatted = _resolve_and_format_arg(
+            param_name=arg_name,
+            raw_value=raw_val,
+            param_spec=spec,
+        )
+        if resolved.value is not None or resolved.code is not None or keep_none:
+            formatted_args.append(formatted)
+            resolved_values.append(resolved.value)
+    return formatted_args, resolved_values, str_index
 
 
-def _build_maximal_positional_values(
-    positional_args: list[str],
-    params: dict[str, Any],
-    overrides: dict[str, Any],
+def _build_keyword_values(
     *,
-    param_factory: Callable[..., Any] | None = None,
-) -> tuple[list[str], list[Any], int]:
-    maximal_positional = []
-    maximal_positional_values = []
-    str_index = 0
-    for arg_name in positional_args:
-        if arg_name in overrides:
-            value = overrides[arg_name]
-            maximal_positional.append(
-                _format_positional_arg(
-                    param_name=arg_name,
-                    value=value,
-                    param_spec=params.get(arg_name),
-                )
-            )
-            maximal_positional_values.append(_unwrap_example(value))
-            continue
-
-        if arg_name in params:
-            spec = params[arg_name]
-            value = _generate_example_value(
-                spec, arg_name, str_index, param_factory=param_factory
-            )
-            if isinstance(spec, StrParam):
-                str_index += 1
-            if value is not None:
-                maximal_positional.append(
-                    _format_positional_arg(
-                        param_name=arg_name, value=value, param_spec=spec
-                    )
-                )
-                maximal_positional_values.append(_unwrap_example(value))
-    return maximal_positional, maximal_positional_values, str_index
-
-
-def _build_defaults_positional_values(
-    positional_args: list[str],
-    params: dict[str, Any],
-    overrides: dict[str, Any],
-    *,
-    param_factory: Callable[..., Any] | None = None,
-) -> tuple[list[str], list[Any], int]:
-    defaults_positional = []
-    defaults_positional_values = []
-    str_index = 0
-    for arg_name in positional_args:
-        if arg_name in overrides:
-            value = overrides[arg_name]
-            defaults_positional.append(
-                _format_positional_arg(
-                    param_name=arg_name,
-                    value=value,
-                    param_spec=params.get(arg_name),
-                )
-            )
-            defaults_positional_values.append(_unwrap_example(value))
-            continue
-
-        if arg_name in params:
-            spec = params[arg_name]
-            if spec.default is not None and spec.default != "":
-                value = spec.default
-                defaults_positional.append(
-                    _format_positional_arg(
-                        param_name=arg_name, value=value, param_spec=spec
-                    )
-                )
-                defaults_positional_values.append(_unwrap_example(value))
-            elif spec.required:
-                value = _generate_example_value(
-                    spec, arg_name, str_index, param_factory=param_factory
-                )
-                if isinstance(spec, StrParam):
-                    str_index += 1
-                if value is not None:
-                    defaults_positional.append(
-                        _format_positional_arg(
-                            param_name=arg_name, value=value, param_spec=spec
-                        )
-                    )
-                    defaults_positional_values.append(_unwrap_example(value))
-    return defaults_positional, defaults_positional_values, str_index
-
-
-def _build_maximal_keyword_values(
-    positional_args: list[str],
-    params: dict[str, Any],
-    overrides: dict[str, Any],
+    positional_args: Sequence[str],
+    params: Mapping[str, BaseParam],
+    overrides: Mapping[str, Any],
     start_str_index: int,
-    *,
-    mutually_exclusive: list[tuple[str, str]] | None = None,
+    strategy: DocVariantStrategy,
+    mutually_exclusive: Sequence[tuple[str, str]] | None = None,
     param_factory: Callable[..., Any] | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
-    maximal_keyword = []
-    maximal_keyword_values = {}
+    formatted_keywords: list[str] = []
+    resolved_values: dict[str, Any] = {}
     str_index = start_str_index
 
-    for param_name, value in overrides.items():
+    for param_name, raw_val in overrides.items():
         if param_name in positional_args:
             continue
-        maximal_keyword.append(
-            _format_param_for_tag(
-                param_name=param_name, value=value, param_spec=params.get(param_name)
-            )
+        resolved, formatted = _resolve_and_format_arg(
+            param_name=param_name,
+            raw_value=raw_val,
+            param_spec=params.get(param_name),
+            include_name=True,
         )
-        maximal_keyword_values[param_name] = _unwrap_example(value)
+        formatted_keywords.append(formatted)
+        resolved_values[param_name] = resolved.value
 
     excluded_params: set[str] = set()
-    if mutually_exclusive:
+    apply_exclusions = strategy in (
+        DocVariantStrategy.MAXIMAL,
+        DocVariantStrategy.DEFAULTS,
+    )
+    if apply_exclusions and mutually_exclusive:
         for a, b in mutually_exclusive:
-            if a in maximal_keyword_values or a in positional_args:
+            if a in resolved_values or a in positional_args:
                 excluded_params.add(b)
-            elif b in maximal_keyword_values or b in positional_args:
+            elif b in resolved_values or b in positional_args:
                 excluded_params.add(a)
 
     for param_name, spec in params.items():
@@ -700,104 +758,48 @@ def _build_maximal_keyword_values(
         ):
             continue
 
-        value = _generate_example_value(
-            spec, param_name, str_index, param_factory=param_factory
+        raw_val, str_index = _select_generated_value(
+            spec=spec,
+            param_name=param_name,
+            str_index=str_index,
+            strategy=strategy,
+            param_factory=param_factory,
         )
-        if isinstance(spec, StrParam):
-            str_index += 1
-        if value is not None:
-            maximal_keyword.append(
-                _format_param_for_tag(
-                    param_name=param_name, value=value, param_spec=spec
-                )
-            )
-            maximal_keyword_values[param_name] = _unwrap_example(value)
-
-            if mutually_exclusive:
-                for a, b in mutually_exclusive:
-                    if param_name == a:
-                        excluded_params.add(b)
-                    elif param_name == b:
-                        excluded_params.add(a)
-
-    return maximal_keyword, maximal_keyword_values
-
-
-def _build_defaults_keyword_values(
-    positional_args: list[str],
-    params: dict[str, Any],
-    overrides: dict[str, Any],
-    start_str_index: int,
-    *,
-    mutually_exclusive: list[tuple[str, str]] | None = None,
-    param_factory: Callable[..., Any] | None = None,
-) -> tuple[list[str], dict[str, Any]]:
-    defaults_keyword = []
-    defaults_keyword_values = {}
-    str_index = start_str_index
-
-    for param_name, value in overrides.items():
-        if param_name in positional_args:
+        if raw_val is None:
             continue
-        defaults_keyword.append(
-            _format_param_for_tag(
-                param_name=param_name, value=value, param_spec=params.get(param_name)
-            )
+        resolved, formatted = _resolve_and_format_arg(
+            param_name=param_name,
+            raw_value=raw_val,
+            param_spec=spec,
+            include_name=True,
         )
-        defaults_keyword_values[param_name] = _unwrap_example(value)
-
-    excluded_params: set[str] = set()
-    if mutually_exclusive:
-        for a, b in mutually_exclusive:
-            if a in defaults_keyword_values or a in positional_args:
-                excluded_params.add(b)
-            elif b in defaults_keyword_values or b in positional_args:
-                excluded_params.add(a)
-
-    for param_name, spec in params.items():
-        if (
-            param_name in positional_args
-            or param_name in overrides
-            or param_name in excluded_params
-        ):
+        if resolved.value is None and resolved.code is None:
             continue
+        formatted_keywords.append(formatted)
+        resolved_values[param_name] = resolved.value
 
-        value = None
-        if spec.default is not None and spec.default != "":
-            value = spec.default
-        elif spec.required:
-            value = _generate_example_value(
-                spec, param_name, str_index, param_factory=param_factory
-            )
-            if isinstance(spec, StrParam):
-                str_index += 1
+        if apply_exclusions and mutually_exclusive:
+            for a, b in mutually_exclusive:
+                if param_name == a:
+                    excluded_params.add(b)
+                elif param_name == b:
+                    excluded_params.add(a)
 
-        if value is not None:
-            defaults_keyword.append(
-                _format_param_for_tag(
-                    param_name=param_name, value=value, param_spec=spec
-                )
-            )
-            defaults_keyword_values[param_name] = _unwrap_example(value)
-
-            if mutually_exclusive:
-                for a, b in mutually_exclusive:
-                    if param_name == a:
-                        excluded_params.add(b)
-                    elif param_name == b:
-                        excluded_params.add(a)
-
-    return defaults_keyword, defaults_keyword_values
+    return formatted_keywords, resolved_values
 
 
 def validate_explicit_variant(
     *,
     component_class: type[BaseComponent],
     variant: Variant,
-    merged_kwargs: dict[str, Any],
+    merged_kwargs: Mapping[str, Any],
     config: GalleryConfig | None = None,
 ) -> None:
-    """Validate that an explicit variant defines all required parameters and slots."""
+    """Validate that an explicit variant defines all required parameters and slots.
+
+    Expects *merged_kwargs* from ``merge_variant_params(..., resolve_values=False)``
+    so callable required slots are checked for presence without being invoked.
+    """
     effective_template = (
         variant.canvas_template
         if variant.canvas_template is not None
@@ -820,7 +822,7 @@ def validate_explicit_variant(
     if issubclass(component_class, BlockComponent) and component_class.has_slots():
         for slot_name, slot in component_class.get_slots().items():
             slot_key = f"{SLOT_PARAM_PREFIX}{slot_name}"
-            val = _unwrap_example(merged_kwargs.get(slot_key))
+            val = _unwrap_gallery_parameter(value=merged_kwargs.get(slot_key))
             if slot.required and not slot.default and not val:
                 raise ValueError(
                     f"Variant '{variant.name}' for component '{component_name}' "
@@ -838,8 +840,6 @@ def _build_example_signature(
     doc_variant: DocVariantConfig | None = None,
 ) -> tuple[str, str, CanvasSpec]:
     """Build raw snippet, highlighted HTML, and CanvasSpec for a documentation example."""
-    from dj_design_system.services.canvas import merge_variant_params
-
     params = component_class.get_params()
     positional_args = component_class.get_positional_args()
     is_block = issubclass(component_class, BlockComponent)
@@ -847,8 +847,8 @@ def _build_example_signature(
     block_class = cast(type[BlockComponent], component_class) if is_block else None
 
     if variant is not None:
-        merged_kwargs = merge_variant_params(
-            component_class, config=config, variant=variant
+        merged_kwargs = canvas_service.merge_variant_params(
+            component_class=component_class, config=config, variant=variant
         )
         validate_explicit_variant(
             component_class=component_class,
@@ -856,40 +856,16 @@ def _build_example_signature(
             merged_kwargs=merged_kwargs,
             config=config,
         )
-        slot_overrides = {
-            k: merged_kwargs.pop(k)
-            for k in list(merged_kwargs.keys())
-            if k.startswith(SLOT_PARAM_PREFIX)
-        }
-        content_override = merged_kwargs.pop("content", None) if is_block else None
-
-        pos_fmt: list[str] = []
-        pos_vals: list[Any] = []
-        for arg_name in positional_args:
-            if arg_name in merged_kwargs:
-                val = merged_kwargs[arg_name]
-                pos_fmt.append(
-                    _format_positional_arg(
-                        param_name=arg_name,
-                        value=val,
-                        param_spec=params.get(arg_name),
-                    )
-                )
-                pos_vals.append(_unwrap_example(val))
-
-        kw_fmt: list[str] = []
-        kw_vals: dict[str, Any] = {}
-        for param_name, val in merged_kwargs.items():
-            if param_name in positional_args:
-                continue
-            kw_fmt.append(
-                _format_param_for_tag(
-                    param_name=param_name,
-                    value=val,
-                    param_spec=params.get(param_name),
-                )
-            )
-            kw_vals[param_name] = _unwrap_example(val)
+        block_overrides = _extract_block_overrides(
+            source=merged_kwargs,
+            is_block=is_block,
+            is_slotted=is_slotted,
+        )
+        pos_fmt, pos_vals, kw_fmt, kw_vals = _resolve_explicit_args(
+            kwargs=merged_kwargs,
+            positional_args=positional_args,
+            params=params,
+        )
 
         code = _build_sig_raw(
             component_name,
@@ -899,139 +875,78 @@ def _build_example_signature(
             is_slotted,
             block_class,
             required_only=True,
-            slot_overrides=slot_overrides,
-            content_override=(
-                _content_code(content_override)
-                if content_override is not None
-                else None
-            ),
+            slot_overrides=block_overrides.snippet_slots,
+            content_override=block_overrides.content_snippet,
         )
         code_html = highlight_code(code)
 
-        slot_params: dict[str, str] = {}
+        slot_params: dict[str, Any] = {}
         if is_slotted:
             assert block_class is not None
             for slot_name, slot in block_class.get_slots().items():
                 override_key = f"{SLOT_PARAM_PREFIX}{slot_name}"
-                if override_key in slot_overrides:
-                    raw_val = _unwrap_example(slot_overrides[override_key])
-                    if raw_val:
+                if override_key in block_overrides.spec_slots:
+                    raw_val = block_overrides.spec_slots[override_key]
+                    if raw_val is not None and raw_val != "":
                         slot_params[override_key] = raw_val
                     elif slot.default:
                         slot_params[override_key] = ""
                 elif slot.required and slot.default:
                     slot_params[override_key] = slot.default
-        elif is_block and content_override is not None:
-            slot_params["content"] = _unwrap_example(content_override)
+        elif is_block and not is_slotted and block_overrides.content_value is not None:
+            slot_params["content"] = block_overrides.content_value
 
         spec = CanvasSpec(
             component_name=canvas_name,
             params={**kw_vals, **slot_params},
             positional_args=tuple(pos_vals),
-            variant=(
-                variant.name
-                if variant.canvas_template
-                or variant.theme
-                or instance_param_names(component_class)
-                else None
-            ),
+            variant=variant.name,
         )
         return code, code_html, spec
 
-    # Auto-Generated Strategy Mode (variant is None)
     strategy = (
         doc_variant.strategy if doc_variant is not None else DocVariantStrategy.MINIMAL
     )
     param_factory = doc_variant.param_factory if doc_variant is not None else None
     slot_factory = doc_variant.slot_factory if doc_variant is not None else None
-    base_kwargs = merge_variant_params(component_class, config=config, variant=None)
+    base_kwargs = canvas_service.merge_variant_params(
+        component_class=component_class, config=config, variant=None
+    )
     if doc_variant is not None and doc_variant.kwargs:
         base_kwargs.update(doc_variant.kwargs)
 
-    slot_overrides = {
-        k: base_kwargs.pop(k)
-        for k in list(base_kwargs.keys())
-        if k.startswith(SLOT_PARAM_PREFIX)
-    }
-    content_override = base_kwargs.pop("content", None) if is_block else None
+    block_overrides = _extract_block_overrides(
+        source=base_kwargs,
+        is_block=is_block,
+        is_slotted=is_slotted,
+    )
 
     meta = get_own_meta(component_class)
     mutually_exclusive = getattr(meta, "mutually_exclusive", [])
 
+    pos_fmt, pos_vals, str_index = _build_positional_values(
+        positional_args=positional_args,
+        params=params,
+        overrides=base_kwargs,
+        strategy=strategy,
+        param_factory=param_factory,
+    )
+    kw_fmt, kw_vals = _build_keyword_values(
+        positional_args=positional_args,
+        params=params,
+        overrides=base_kwargs,
+        start_str_index=str_index,
+        strategy=strategy,
+        mutually_exclusive=mutually_exclusive,
+        param_factory=param_factory,
+    )
     if strategy == DocVariantStrategy.MAXIMAL:
-        pos_fmt, pos_vals, str_index = _build_maximal_positional_values(
-            positional_args,
-            params,
-            base_kwargs,
-            param_factory=param_factory,
-        )
-        kw_fmt, kw_vals = _build_maximal_keyword_values(
-            positional_args,
-            params,
-            base_kwargs,
-            str_index,
-            mutually_exclusive=mutually_exclusive,
-            param_factory=param_factory,
-        )
         required_only_slots = False
         defaults_only_slots = False
     elif strategy == DocVariantStrategy.DEFAULTS:
-        pos_fmt, pos_vals, str_index = _build_defaults_positional_values(
-            positional_args,
-            params,
-            base_kwargs,
-            param_factory=param_factory,
-        )
-        kw_fmt, kw_vals = _build_defaults_keyword_values(
-            positional_args,
-            params,
-            base_kwargs,
-            str_index,
-            mutually_exclusive=mutually_exclusive,
-            param_factory=param_factory,
-        )
         required_only_slots = False
         defaults_only_slots = True
     else:
-        pos_fmt, pos_vals, min_str_index = _build_minimal_positional_values(
-            positional_args,
-            params,
-            base_kwargs,
-            param_factory=param_factory,
-        )
-        kw_fmt = []
-        kw_vals = {}
-        for param_name, value in base_kwargs.items():
-            if param_name in positional_args:
-                continue
-            kw_fmt.append(
-                _format_param_for_tag(
-                    param_name=param_name,
-                    value=value,
-                    param_spec=params.get(param_name),
-                )
-            )
-            kw_vals[param_name] = _unwrap_example(value)
-
-        for param_name, param_spec in params.items():
-            if param_name in positional_args or param_name in base_kwargs:
-                continue
-            if param_spec.required:
-                value = _generate_example_value(
-                    param_spec, param_name, min_str_index, param_factory=param_factory
-                )
-                if isinstance(param_spec, StrParam):
-                    min_str_index += 1
-                if value is not None:
-                    kw_fmt.append(
-                        _format_param_for_tag(
-                            param_name=param_name,
-                            value=value,
-                            param_spec=param_spec,
-                        )
-                    )
-                    kw_vals[param_name] = _unwrap_example(value)
-
         required_only_slots = strategy != DocVariantStrategy.ALL_SLOTS
         defaults_only_slots = False
 
@@ -1043,10 +958,8 @@ def _build_example_signature(
         is_slotted,
         block_class,
         required_only=required_only_slots,
-        slot_overrides=slot_overrides,
-        content_override=(
-            _content_code(content_override) if content_override is not None else None
-        ),
+        slot_overrides=block_overrides.snippet_slots,
+        content_override=block_overrides.content_snippet,
         defaults_only=defaults_only_slots,
         slot_factory=slot_factory,
     )
@@ -1057,9 +970,9 @@ def _build_example_signature(
         assert block_class is not None
         for slot_name, slot in block_class.get_slots().items():
             override_key = f"{SLOT_PARAM_PREFIX}{slot_name}"
-            if override_key in slot_overrides:
-                val = _unwrap_example(slot_overrides[override_key])
-                if val:
+            if override_key in block_overrides.spec_slots:
+                val = block_overrides.spec_slots[override_key]
+                if val is not None and val != "":
                     slot_params[override_key] = val
             elif defaults_only_slots:
                 if slot.required or slot.default:
@@ -1074,8 +987,8 @@ def _build_example_signature(
                     slot=slot,
                     slot_factory=slot_factory,
                 )
-    elif is_block and content_override is not None:
-        slot_params["content"] = _unwrap_example(content_override)
+    elif is_block and not is_slotted and block_overrides.content_value is not None:
+        slot_params["content"] = block_overrides.content_value
 
     spec = CanvasSpec(
         component_name=canvas_name,
@@ -1092,8 +1005,6 @@ def generate_usage_examples(
     tag_name: str | None = None,
 ) -> list[UsageExample]:
     """Generate ordered documentation usage examples for a component."""
-    from dj_design_system.services.canvas import merge_variant_params
-
     component_name = (
         tag_name or get_meta_name(component_class) or derive_name(component_class)
     )
@@ -1107,8 +1018,8 @@ def generate_usage_examples(
 
     if config is not None:
         for variant in config.variants:
-            merged = merge_variant_params(
-                component_class, config=config, variant=variant
+            merged = canvas_service.merge_variant_params(
+                component_class=component_class, config=config, variant=variant
             )
             validate_explicit_variant(
                 component_class=component_class,

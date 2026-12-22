@@ -1,5 +1,7 @@
 """Tests for Smart Hybrid canvas_template and callable parameter resolution in canvas services."""
 
+from unittest.mock import Mock
+
 import pytest
 from django.http import QueryDict
 from django.template import TemplateSyntaxError
@@ -198,16 +200,18 @@ class TestCanvasCallableResolution:
         output2 = render_component(spec, reg)
         assert "Dynamic #2" in output2
 
-    def test_spec_params_callable_evaluated(self):
+    def test_spec_params_callable_not_invoked(self):
+        label_factory = Mock(return_value="Computed from Param")
         config = GalleryConfig()
         reg = create_test_registry(config)
         spec = CanvasSpec(
             component_name="dummy_button",
-            params={"label": lambda: "Computed from Param"},
+            params={"label": label_factory},
         )
 
-        output = render_component(spec, reg)
-        assert "Computed from Param" in output
+        with pytest.raises(TypeError):
+            render_component(spec=spec, registry=reg, raise_errors=True)
+        assert label_factory.call_count == 0
 
     def test_variant_kwargs_callable_evaluated(self):
         config = GalleryConfig(
@@ -229,16 +233,18 @@ class TestCanvasCallableResolution:
         assert "From Variant Callable" in output
 
     def test_gallery_parameter_callable_evaluated(self):
-        config = GalleryConfig()
-        reg = create_test_registry(config)
-        spec = CanvasSpec(
-            component_name="dummy_button",
-            params={
+        config = GalleryConfig(
+            param_defaults={
                 "label": GalleryParameter(value=lambda: "From GalleryParameter"),
             },
         )
+        reg = create_test_registry(config)
+        spec = CanvasSpec(
+            component_name="dummy_button",
+            params={},
+        )
 
-        output = render_component(spec, reg)
+        output = render_component(spec=spec, registry=reg)
         assert "From GalleryParameter" in output
 
     def test_extra_context_callable_evaluated(self):
