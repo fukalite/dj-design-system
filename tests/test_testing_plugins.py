@@ -21,9 +21,36 @@ from dj_design_system.testing.plugins import (
 from dj_design_system.testing.visual import ImageComparison
 
 
+class _SampleAssessmentComponent(components.TagComponent):
+    title = parameters.StrParam("Title", default="Default")
+    is_active = parameters.BoolParam("Active", required=False)
+    count = parameters.IntParam("Count", required=False)
+    param1 = parameters.StrParam("Param 1", required=False)
+    links = parameters.ListParam("Links", required=False)
+    metadata = parameters.DictParam("Metadata", required=False)
+
+
 class _UserCardAssessmentComponent(components.TagComponent):
     person = parameters.UserParam("User")
     title = parameters.StrParam("Title", default="Default")
+
+
+def _make_component_info(
+    *,
+    component_class: type[components.BaseComponent] = _SampleAssessmentComponent,
+    name: str = "test_component",
+    app_label: str = "test_app",
+    relative_path: str = "",
+    config: gallery.GalleryConfig | None = None,
+) -> data.ComponentInfo:
+    info = data.ComponentInfo(
+        component_class=component_class,
+        name=name,
+        app_label=app_label,
+        relative_path=relative_path,
+    )
+    info.__dict__["gallery_config"] = config or gallery.GalleryConfig()
+    return info
 
 
 def _write_fake_screenshot(path: str) -> None:
@@ -31,36 +58,37 @@ def _write_fake_screenshot(path: str) -> None:
 
 
 def test_visual_regression_plugin_basic(mocker):
-    """Verify the snapshot plugin properly hooks into the iteration engine and captures states."""
     mock_page = mocker.Mock()
-
     plugin = VisualRegressionPlugin(
         page=mock_page, base_url="http://localhost:8000", enable_diff=False
     )
+    info = _make_component_info(
+        config=gallery.GalleryConfig(
+            variants=[
+                gallery.Variant(
+                    name="basic",
+                    kwargs={
+                        "title": "Test Title",
+                        "is_active": True,
+                        "count": None,
+                    },
+                )
+            ]
+        )
+    )
 
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_app__test_component"
-    mock_comp.gallery_basic_kwargs = {
-        "title": "Test Title",
-        "is_active": True,
-        "count": None,
-    }
+    plugin.run_assessment(info, "basic", "light")
 
-    plugin.run_assessment(mock_comp, "basic", "light")
-
-    # Check that navigation occurred
     mock_page.goto.assert_called_once()
     url = mock_page.goto.call_args[0][0]
     assert "test_app__test_component" in url
     assert "is_active=true" in url
     assert "count" not in url
 
-    # Check that a screenshot was taken
     mock_wrapper = mock_page.locator.return_value
     mock_wrapper.screenshot.assert_called_once()
     screenshot_kwargs = mock_wrapper.screenshot.call_args[1]
 
-    # The path should include the component, variant, and theme
     path = str(screenshot_kwargs.get("path", ""))
     assert "test_app__test_component" in path
     assert "basic" in path
@@ -72,36 +100,46 @@ def test_visual_regression_plugin_maximal(mocker):
     plugin = VisualRegressionPlugin(
         page=mock_page, base_url="http://localhost:8000", enable_diff=False
     )
+    info = _make_component_info(
+        config=gallery.GalleryConfig(
+            variants=[
+                gallery.Variant(
+                    name="maximal",
+                    kwargs={
+                        "param1": data.GalleryParameter(value="val1"),
+                        "is_active": False,
+                    },
+                )
+            ]
+        )
+    )
 
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_app__test_component"
-
-    mock_comp.gallery_maximal_kwargs = {
-        "param1": data.GalleryParameter(value="val1"),
-        "is_active": False,
-    }
-
-    plugin.run_assessment(mock_comp, "maximal", "dark")
+    plugin.run_assessment(info, "maximal", "dark")
     url = mock_page.goto.call_args[0][0]
     assert "param1=val1" in url
     assert "is_active=false" in url
 
 
 def test_playwright_assessment_plugin_navigates_with_json_params(mocker):
-    """Verify Playwright plugins serialise list and dict kwargs as valid JSON in URLs (#95)."""
     mock_page = mocker.Mock()
     plugin = VisualRegressionPlugin(
         page=mock_page, base_url="http://localhost:8000", enable_diff=False
     )
+    info = _make_component_info(
+        config=gallery.GalleryConfig(
+            variants=[
+                gallery.Variant(
+                    name="basic",
+                    kwargs={
+                        "links": [{"id": "intro", "text": "Introduction"}],
+                        "metadata": {"tags": ["ui", "button"]},
+                    },
+                )
+            ]
+        )
+    )
 
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_app__test_component"
-    mock_comp.gallery_basic_kwargs = {
-        "links": [{"id": "intro", "text": "Introduction"}],
-        "metadata": {"tags": ["ui", "button"]},
-    }
-
-    plugin.run_assessment(mock_comp, "basic", "light")
+    plugin.run_assessment(info, "basic", "light")
     url = mock_page.goto.call_args[0][0]
     assert (
         "links=%5B%7B%22id%22%3A+%22intro%22%2C+%22text%22%3A+%22Introduction%22%7D%5D"
@@ -115,28 +153,29 @@ def test_visual_regression_plugin_unknown_variant(mocker):
     plugin = VisualRegressionPlugin(
         page=mock_page, base_url="http://localhost:8000", enable_diff=False
     )
+    info = _make_component_info()
 
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_app__test_component"
-
-    plugin.run_assessment(mock_comp, "unknown", "light")
+    plugin.run_assessment(info, "unknown", "light")
     url = mock_page.goto.call_args[0][0]
     assert "test_app__test_component" in url
     assert "_dds_variant=unknown" in url
 
 
 def test_playwright_assessment_plugin_named_gallery_variant(mocker):
-    """Named gallery.py variants pass _dds_variant=<name> in the /_canvas/ query string."""
     mock_page = mocker.Mock()
     mock_axe = mocker.patch("axe_playwright_python.sync_playwright.Axe")
     mock_axe.return_value.run.return_value.violations_count = 0
 
     plugin = AccessibilityPlugin(page=mock_page, base_url="http://localhost:8000/dds")
+    info = _make_component_info(
+        name="badge",
+        app_label="dds",
+        config=gallery.GalleryConfig(
+            variants=[gallery.Variant(name="info", kwargs={})]
+        ),
+    )
 
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "dds__badge"
-
-    plugin.run_assessment(mock_comp, "info", "dark")
+    plugin.run_assessment(info, "info", "dark")
     url = mock_page.goto.call_args[0][0]
     assert "component=dds__badge" in url
     assert "_dds_variant=info" in url
@@ -151,15 +190,13 @@ def test_visual_regression_missing_baseline(mocker, tmp_path):
         actual_dir=tmp_path / "actual",
         diff_dir=tmp_path / "diff",
     )
-
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_comp"
-    mock_comp.gallery_basic_kwargs = {}
+    info = _make_component_info()
 
     with pytest.raises(
-        AssertionError, match="Missing baseline snapshot for test_comp_basic_light.png"
+        AssertionError,
+        match="Missing baseline snapshot for test_app__test_component_basic_light.png",
     ):
-        plugin.run_assessment(mock_comp, "basic", "light")
+        plugin.run_assessment(info, "basic", "light")
 
 
 def test_visual_regression_update_snapshot(mocker, tmp_path):
@@ -171,17 +208,12 @@ def test_visual_regression_update_snapshot(mocker, tmp_path):
         diff_dir=tmp_path / "diff",
         update_snapshots=True,
     )
-
     mock_page.locator.return_value.screenshot.side_effect = _write_fake_screenshot
+    info = _make_component_info()
 
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_comp"
-    mock_comp.gallery_basic_kwargs = {}
+    plugin.run_assessment(info, "basic", "light")
 
-    plugin.run_assessment(mock_comp, "basic", "light")
-
-    # Check that baseline was created
-    assert (tmp_path / "baseline" / "test_comp_basic_light.png").exists()
+    assert (tmp_path / "baseline" / "test_app__test_component_basic_light.png").exists()
 
 
 def test_visual_regression_diff_mismatch(mocker, tmp_path):
@@ -194,10 +226,8 @@ def test_visual_regression_diff_mismatch(mocker, tmp_path):
     )
 
     mock_page = mocker.Mock()
-
-    # Create fake baseline so it doesn't fail on missing
     (tmp_path / "baseline").mkdir()
-    (tmp_path / "baseline" / "test_comp_basic_light.png").touch()
+    (tmp_path / "baseline" / "test_app__test_component_basic_light.png").touch()
 
     plugin = VisualRegressionPlugin(
         page=mock_page,
@@ -205,17 +235,14 @@ def test_visual_regression_diff_mismatch(mocker, tmp_path):
         actual_dir=tmp_path / "actual",
         diff_dir=tmp_path / "diff",
     )
-
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_comp"
-    mock_comp.gallery_basic_kwargs = {}
+    info = _make_component_info()
 
     with pytest.raises(AssertionError, match="Visual regression detected"):
-        plugin.run_assessment(mock_comp, "basic", "light")
+        plugin.run_assessment(info, "basic", "light")
 
     mock_compare.assert_called_once()
     mock_diff.save.assert_called_once_with(
-        tmp_path / "diff" / "test_comp_basic_light.png"
+        tmp_path / "diff" / "test_app__test_component_basic_light.png"
     )
 
 
@@ -225,12 +252,9 @@ def test_accessibility_plugin_passes(mocker):
     mock_axe.return_value.run.return_value.violations_count = 0
 
     plugin = AccessibilityPlugin(page=mock_page)
+    info = _make_component_info()
 
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_comp"
-    mock_comp.gallery_basic_kwargs = {}
-
-    plugin.run_assessment(mock_comp, "basic", "light")
+    plugin.run_assessment(info, "basic", "light")
     mock_axe.return_value.run.assert_called_once()
 
 
@@ -243,59 +267,44 @@ def test_accessibility_plugin_fails(mocker):
     )
 
     plugin = AccessibilityPlugin(page=mock_page)
-
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_comp"
-    mock_comp.gallery_basic_kwargs = {}
+    info = _make_component_info()
 
     with pytest.raises(AssertionError, match="Accessibility violations found"):
-        plugin.run_assessment(mock_comp, "basic", "light")
+        plugin.run_assessment(info, "basic", "light")
 
 
 def test_html_validation_plugin_passes(mocker):
     mock_page = mocker.Mock()
-    # Mock goto().text() to return valid HTML
     mock_page.goto.return_value.text.return_value = "<div><p>Valid HTML</p></div>"
 
     plugin = HTMLValidationPlugin(page=mock_page)
+    info = _make_component_info()
 
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_comp"
-    mock_comp.gallery_basic_kwargs = {}
-
-    plugin.run_assessment(mock_comp, "basic", "light")
+    plugin.run_assessment(info, "basic", "light")
 
 
 def test_html_validation_plugin_fails(mocker):
     mock_page = mocker.Mock()
-    # Mock goto().text() to return invalid HTML (unclosed div)
     mock_page.goto.return_value.text.return_value = "<div><p>Invalid HTML"
 
     plugin = HTMLValidationPlugin(page=mock_page)
-
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_comp"
-    mock_comp.gallery_basic_kwargs = {}
+    info = _make_component_info()
 
     with pytest.raises(AssertionError, match="HTML validation failed"):
-        plugin.run_assessment(mock_comp, "basic", "light")
+        plugin.run_assessment(info, "basic", "light")
 
 
 def test_html_validation_plugin_fails_on_canvas_error(mocker):
-    """HTMLValidationPlugin fails if the canvas rendered a gallery-canvas-error fallback."""
     mock_page = mocker.Mock()
     mock_page.goto.return_value.text.return_value = (
         '<p class="gallery-canvas-error">Could not render: Variant not found</p>'
     )
 
     plugin = HTMLValidationPlugin(page=mock_page)
-
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "dds__badge"
-    mock_comp.gallery_basic_kwargs = {}
+    info = _make_component_info(name="badge", app_label="dds")
 
     with pytest.raises(AssertionError, match="Canvas failed to render component"):
-        plugin.run_assessment(mock_comp, "broken_variant", "light")
+        plugin.run_assessment(info, "broken_variant", "light")
 
 
 def test_strict_html_parser_xhtml_self_closing_void_elements():
@@ -335,35 +344,37 @@ def test_strict_html_parser_flags_explicit_closing_void_elements():
 def test_playwright_assessment_plugin_serialises_model_pk_and_callables(
     mocker, django_user_model
 ):
-    """PlaywrightAssessmentPlugin serialises Model instances by pk and resolves callables."""
     user = django_user_model.objects.create_user(username="playwright_user")
 
     mock_page = mocker.Mock()
     plugin = VisualRegressionPlugin(
         page=mock_page, base_url="http://localhost:8000", enable_diff=False
     )
-
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_app__user_card"
-    mock_comp.component_class = _UserCardAssessmentComponent
-    mock_comp.gallery_config = gallery.GalleryConfig(
-        param_defaults={"title": "From Defaults"},
-        variants=[
-            gallery.Variant(
-                name="custom_user",
-                kwargs={"person": lambda: user},
-            )
-        ],
+    info = _make_component_info(
+        component_class=_UserCardAssessmentComponent,
+        name="user_card",
+        config=gallery.GalleryConfig(
+            param_defaults={"title": "From Defaults"},
+            variants=[
+                gallery.Variant(
+                    name="custom_user",
+                    kwargs={"person": lambda: user},
+                ),
+                gallery.Variant(
+                    name="basic",
+                    kwargs={"person": lambda: user},
+                ),
+            ],
+        ),
     )
-    mock_comp.gallery_basic_kwargs = {"person": lambda: user}
 
-    plugin.run_assessment(mock_comp, "custom_user", "light")
+    plugin.run_assessment(info, "custom_user", "light")
     url = mock_page.goto.call_args[0][0]
     assert f"person={user.pk}" in url
     assert "title=From+Defaults" in url
 
     mock_page.goto.reset_mock()
-    plugin.run_assessment(mock_comp, "basic", "light")
+    plugin.run_assessment(info, "basic", "light")
     basic_url = mock_page.goto.call_args[0][0]
     assert f"person={user.pk}" in basic_url
 
@@ -377,16 +388,23 @@ def test_playwright_assessment_plugin_delegates_to_param_serialize(mocker):
     plugin = VisualRegressionPlugin(
         page=mock_page, base_url="http://localhost:8000", enable_diff=False
     )
+    info = _make_component_info(
+        component_class=_TypedAssessmentComponent,
+        name="typed",
+        config=gallery.GalleryConfig(
+            variants=[
+                gallery.Variant(
+                    name="basic",
+                    kwargs={
+                        "published": datetime.date(2026, 12, 2),
+                        "price": Decimal("19.95"),
+                    },
+                )
+            ]
+        ),
+    )
 
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_app__typed"
-    mock_comp.component_class = _TypedAssessmentComponent
-    mock_comp.gallery_basic_kwargs = {
-        "published": datetime.date(2026, 12, 2),
-        "price": Decimal("19.95"),
-    }
-
-    plugin.run_assessment(mock_comp, "basic", "light")
+    plugin.run_assessment(info, "basic", "light")
     url = mock_page.goto.call_args[0][0]
     assert "published=2026-12-02" in url
     assert "price=19.95" in url
@@ -406,16 +424,23 @@ def test_playwright_assessment_plugin_serialises_dataclass_and_sequence_params(m
     plugin = VisualRegressionPlugin(
         page=mock_page, base_url="http://localhost:8000", enable_diff=False
     )
+    info = _make_component_info(
+        component_class=_StructuredAssessmentComponent,
+        name="structured",
+        config=gallery.GalleryConfig(
+            variants=[
+                gallery.Variant(
+                    name="basic",
+                    kwargs={
+                        "lead": _LinkItem(label="Home", url="/"),
+                        "items": (_LinkItem(label="Docs", url="/docs"),),
+                    },
+                )
+            ]
+        ),
+    )
 
-    mock_comp = mocker.Mock()
-    mock_comp.qualified_name = "test_app__structured"
-    mock_comp.component_class = _StructuredAssessmentComponent
-    mock_comp.gallery_basic_kwargs = {
-        "lead": _LinkItem(label="Home", url="/"),
-        "items": (_LinkItem(label="Docs", url="/docs"),),
-    }
-
-    plugin.run_assessment(mock_comp, "basic", "light")
+    plugin.run_assessment(info, "basic", "light")
     url = mock_page.goto.call_args[0][0]
     query = parse_qs(urlsplit(url).query)
     assert query["lead"] == ['{"label": "Home", "url": "/"}']

@@ -4,10 +4,8 @@ from pathlib import Path
 from typing import Any
 
 from dj_design_system.data import CanvasSpec, ComponentInfo
-from dj_design_system.gallery import GalleryConfig
 from dj_design_system.parameters.instance import instance_param_names
 from dj_design_system.services import canvas as canvas_service
-from dj_design_system.services import config as config_service
 from dj_design_system.testing.engine import AssessmentPlugin
 from dj_design_system.testing.visual import ScreenshotMismatch, compare_images
 
@@ -30,52 +28,26 @@ class PlaywrightAssessmentPlugin(AssessmentPlugin):
     def _resolve_variant_context(
         self, component: ComponentInfo, variant: str
     ) -> tuple[dict[str, Any], str | None]:
-        cfg = getattr(component, "gallery_config", None)
-        comp_cls = getattr(component, "component_class", None)
-        if isinstance(cfg, GalleryConfig):
-            variant_obj = cfg.get_variant(variant)
-            if variant_obj is not None:
-                if isinstance(comp_cls, type):
-                    raw_kwargs = canvas_service.merge_variant_params(
-                        component_class=comp_cls,
-                        config=cfg,
-                        variant=variant_obj,
-                        resolve_values=False,
-                    )
-                else:
-                    raw_kwargs = dict(variant_obj.kwargs)
-                return raw_kwargs, variant or None
-            doc_variant_names = {dv.name for dv in cfg.get_doc_variants()}
-        else:
-            doc_variant_names = {
-                dv.name for dv in config_service.get_doc_variants()
-            } | {"basic", "maximal"}
+        cfg = component.gallery_config
+        variant_obj = cfg.get_variant(variant)
+        if variant_obj is not None:
+            raw_kwargs = canvas_service.merge_variant_params(
+                component_class=component.component_class,
+                config=cfg,
+                variant=variant_obj,
+                resolve_values=False,
+            )
+            return raw_kwargs, variant or None
 
+        doc_variant_names = {dv.name for dv in cfg.get_doc_variants()}
         spec_variant = variant if variant and variant not in doc_variant_names else None
-        if isinstance(component, ComponentInfo):
-            return {}, spec_variant
-
-        if variant == "basic":
-            raw_basic = getattr(component, "gallery_basic_kwargs", None)
-            if isinstance(raw_basic, dict):
-                return dict(raw_basic), spec_variant
-        elif variant == "maximal":
-            raw_max = getattr(component, "gallery_maximal_kwargs", None)
-            if isinstance(raw_max, dict):
-                return dict(raw_max), spec_variant
         return {}, spec_variant
 
     def _navigate_to_component(
         self, component: ComponentInfo, variant: str, theme: str
     ) -> Any:
         raw_kwargs, spec_variant = self._resolve_variant_context(component, variant)
-        comp_cls = getattr(component, "component_class", None)
-        resolved_cls = comp_cls if isinstance(comp_cls, type) else None
-        skipped = (
-            instance_param_names(resolved_cls)
-            if resolved_cls is not None and hasattr(resolved_cls, "get_params")
-            else set()
-        )
+        skipped = instance_param_names(component_class=component.component_class)
         resolved_params: dict[str, Any] = {}
         for key, value in raw_kwargs.items():
             if key in skipped:
@@ -93,7 +65,7 @@ class PlaywrightAssessmentPlugin(AssessmentPlugin):
             spec=spec,
             base_url=f"{self.base_url}/_canvas/",
             theme=theme,
-            component_class=resolved_cls,
+            component_class=component.component_class,
         )
         return self.page.goto(url)
 
