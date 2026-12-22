@@ -96,6 +96,9 @@ def resolve_promise(*, value: Any) -> Any:
         return value
     seen: dict[int, Promise] = {}
     while isinstance(value, Promise):
+        # Call Django's private __cast instead of str(value) so non-string lazy
+        # values (e.g. lazy(fn, int)) keep their real type and fail type checks
+        # rather than silently coercing to strings.
         cast_fn = getattr(value, "_proxy____cast", None)
         if not callable(cast_fn):
             return str(value)
