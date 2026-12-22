@@ -161,7 +161,7 @@ class MyComponent(TagComponent):
 - `attr_style` (default `"string"`): Render boolean attributes as `"true"`/`"false"` (`"string"`) or standalone HTML attributes (`"boolean"`, e.g. `disabled`).
 - `allow_empty_attr` (default `False`): By default, `None` and blank strings omit the HTML attribute while preserving `0` and `False`. Set `allow_empty_attr=True` when an explicit empty attribute (such as `alt=""`) is required.
 
-`StrParam` trims surrounding whitespace by default (`strip=True`), rejects blank strings when required (`allow_blank` defaults to `not required`), and normalises empty optional strings to `empty_value` (default `""`). Set `strip=False` on whitespace-sensitive content such as source code or HTML snippets.
+`StrParam` trims surrounding whitespace by default (`strip=True`), rejects blank strings when required (`allow_blank` defaults to `not required`), and normalises empty optional strings to `empty_value` (default `""`). It also accepts Django lazy translation strings (`gettext_lazy` / `Promise`); lazy `default` and `empty_value` values resolve in the active locale on access. Because translations are not available at import time, a lazy `default` skips cleaning and validation when the parameter is defined and is checked each time it is read (for example when a component renders or the gallery and API list its parameters). An invalid lazy default (such as a blank string on a required parameter, a value outside `choices`, or a bad URL on a `URLParam`) raises at access time rather than startup, so verify translated values in each locale you ship. Set `strip=False` on whitespace-sensitive content such as source code or HTML snippets.
 
 ### Choosing Collection and QuerySet Parameters
 

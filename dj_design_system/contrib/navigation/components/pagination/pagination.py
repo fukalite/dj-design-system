@@ -86,7 +86,7 @@ class PaginationComponent(components.TagComponent):
         """
         value = getattr(self, name)
         if value is None or value == "":
-            return type(self).get_params()[name].default
+            return type(self).get_params()[name].resolve_default()
         return value
 
     def page_url(self, number: int) -> str:

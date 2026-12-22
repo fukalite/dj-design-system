@@ -61,11 +61,8 @@ class QuerySetParam(BaseParam):
                 f"but got QuerySet[{value.model.__name__}]."
             )
 
-    def serialize(self, value: Any) -> str:
-        """Serialise a QuerySet to a comma-separated primary key string."""
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
+        """Encode a QuerySet to a comma-separated primary key string."""
         return ",".join(str(pk) for pk in value.values_list("pk", flat=True))
 
     def deserialize(self, value: Any) -> Any:

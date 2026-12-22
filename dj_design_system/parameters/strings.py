@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
+from django.utils.functional import Promise
 from django.utils.safestring import SafeString
 
 from dj_design_system.parameters.base import (
@@ -14,6 +15,7 @@ from dj_design_system.parameters.base import (
     BaseParam,
     BaseParamKwargs,
     generate_str_css_class,
+    resolve_promise,
 )
 
 
@@ -27,7 +29,7 @@ class StrParam(BaseParam):
 
     type = str
     strip: bool
-    empty_value: str | None
+    empty_value: str | Promise | None
     allow_blank: bool
 
     def __init__(
@@ -35,11 +37,13 @@ class StrParam(BaseParam):
         description: str | None = None,
         *,
         strip: bool = True,
-        empty_value: str | None = "",
+        empty_value: str | Promise | None = "",
         allow_blank: bool | None = None,
         **kwargs: Unpack[BaseParamKwargs],
     ) -> None:
-        if empty_value is not None and not isinstance(empty_value, self.type):
+        if empty_value is not None and not isinstance(
+            empty_value, (self.type, Promise)
+        ):
             raise TypeError(
                 f"Expected {self.type_name} or None for empty_value "
                 f"but got {type(empty_value).__name__}."
@@ -50,10 +54,41 @@ class StrParam(BaseParam):
         self.allow_blank = (
             (not bool(required)) if allow_blank is None else bool(allow_blank)
         )
+        self._default_from_empty_value = False
         super().__init__(description=description, **kwargs)
 
+    def _prepare_default(self, default: Any) -> Any:
+        if isinstance(default, Promise):
+            return default
+        if (
+            not self.required
+            and isinstance(self.empty_value, Promise)
+            and isinstance(default, str)
+        ):
+            normalised = default.strip() if self.strip else default
+            if not normalised:
+                self._default_from_empty_value = True
+                return self.empty_value
+        return super()._prepare_default(default)
+
+    def _has_dynamic_default(self) -> bool:
+        return isinstance(self.default, Promise)
+
+    def resolve_default(self) -> Any:
+        """Evaluate, clean, and validate a lazy default in the active locale."""
+        if isinstance(self.default, Promise):
+            cleaned = (
+                self.clean("")
+                if self._default_from_empty_value
+                else self.clean(self.default)
+            )
+            self.validate(cleaned)
+            return cleaned
+        return self.default
+
     def clean(self, value: Any) -> Any:
-        """Trim surrounding whitespace and normalise empty optional strings."""
+        """Resolve lazy translations, trim whitespace, and normalise empty optional strings."""
+        value = resolve_promise(value=value)
         if not isinstance(value, str):
             return value
         if self.strip:
@@ -63,7 +98,7 @@ class StrParam(BaseParam):
                     SafeString(stripped) if isinstance(value, SafeString) else stripped
                 )
         if not self.required and not value:
-            return self.empty_value
+            return resolve_promise(value=self.empty_value)
         return value
 
     def _validate_value(self, value: Any) -> None:
@@ -71,6 +106,7 @@ class StrParam(BaseParam):
             raise ValueError("Value must not be blank.")
 
     def get_css_classes(self, param_name: str, value: Any) -> list[str]:
+        value = resolve_promise(value=value)
         if isinstance(self.css_class, str):
             return [self.css_class] if value else []
         if self.css_class:
@@ -131,7 +167,7 @@ class URLParam(StrParam):
         schemes: Sequence[str] = DEFAULT_URL_SCHEMES,
         allow_relative: bool = False,
         strip: bool = True,
-        empty_value: str | None = "",
+        empty_value: str | Promise | None = "",
         allow_blank: bool | None = None,
         **kwargs: Unpack[BaseParamKwargs],
     ) -> None:

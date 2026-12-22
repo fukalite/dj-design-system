@@ -21,10 +21,7 @@ class DateParam(BaseParam):
             raise TypeError(f"Expected {self.type_name} but got datetime.")
         super()._validate_type(value)
 
-    def serialize(self, value: Any) -> str:
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
         return value.isoformat()
 
     def deserialize(self, value: Any) -> Any:
@@ -50,10 +47,7 @@ class DateTimeParam(BaseParam):
 
     type = datetime.datetime
 
-    def serialize(self, value: Any) -> str:
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
         return value.isoformat()
 
     def deserialize(self, value: Any) -> Any:
@@ -77,11 +71,8 @@ class TimeParam(BaseParam):
 
     type = datetime.time
 
-    def serialize(self, value: Any) -> str:
-        """Serialise a datetime.time value to its ISO-8601 string."""
-        if value is None and not self.required:
-            return ""
-        self._validate_type(value)
+    def _serialize_value(self, value: Any) -> str:
+        """Encode a datetime.time value to its ISO-8601 string."""
         return value.isoformat()
 
     def deserialize(self, value: Any) -> Any:
