@@ -43,7 +43,11 @@ _APP_SETTINGS_CACHE: (
 
 @dataclass(frozen=True)
 class ResolvedDirectorySettings:
-    """Resolved subfolder configuration with no sentinel values."""
+    """Resolved subfolder configuration with no sentinel values.
+
+    ``allow_missing`` suppresses ``dj_design_system.W007`` only; other checks
+    and runtime discovery behave identically regardless of its value.
+    """
 
     prefix: str | None = None
     flatten: FlattenStrategy | None = None
@@ -51,6 +55,7 @@ class ResolvedDirectorySettings:
     promote_to_app: bool = False
     order: int | None = None
     nav_order: NavOrderSpec | None = None
+    allow_missing: bool = False
 
 
 @dataclass(frozen=True)
@@ -483,6 +488,7 @@ def _merge_directories(
                 promote_to_app=entry.promote_to_app,
                 order=entry.order,
                 nav_order=_as_nav_order(entry.nav_order),
+                allow_missing=entry.allow_missing,
             )
             for path, entry in merged.items()
         }

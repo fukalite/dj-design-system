@@ -273,7 +273,7 @@ Run `python manage.py check --tag dj_design_system` to validate configuration pr
 | `W004` | Warning | `default_theme`, `default_ui_theme`, or `default_background` is missing from its mapping. |
 | `W005` | Warning | `Theme.canvas_background` or `DarkModeConfig.canvas_background` slug is not in `canvas.backgrounds`. |
 | `W006` | Warning | `AppSettings.themes` references an unknown theme slug or is empty `()`. |
-| `W007` | Warning | Configured `AppSettings.directories` path does not exist under the app's `components/` folder. |
+| `W007` | Warning | Configured `AppSettings.directories` path does not exist under the app's `components/` folder (set `DirectorySettings(allow_missing=True)` to opt out per entry). |
 | `W010`–`W012` | Warning | Legacy flat `DJ_DESIGN_SYSTEM` dict (`W010`), `COMPONENT_NAMESPACES` (`W011`), or unknown legacy dict key with closest-match hint (`W012`). |
 
 ---
@@ -282,8 +282,8 @@ Run `python manage.py check --tag dj_design_system` to validate configuration pr
 
 When testing with Django's `@override_settings(DJ_DESIGN_SYSTEM=...)`:
 
-- **Request-time dynamic** (take effect immediately on the next call; `setting_changed` clears config and navigation caches automatically): `name`, `css`, `js`, bundles, `themes`, `default_theme`, all `gallery.*` and `canvas.*` fields, `AppSettings.{label, order, nav_order, themes, css, extra_css, js, extra_js, css_bundles, js_bundles, canvas_html_attrs}`, and `DirectorySettings.{label, order, nav_order, promote_to_app}`.
 - **Startup-bound** (baked onto frozen `ComponentInfo` during `ComponentRegistry.autodiscover()`): `AppSettings.{prefix, flatten, short_names}` and `DirectorySettings.{prefix, flatten}`. Tests that override these must run discovery on a fresh `ComponentRegistry`.
+- **Request-time dynamic** (all other settings, including `DirectorySettings.allow_missing`, presentation, theming, assets, `gallery.*`, and `canvas.*`): take effect immediately on the next call because `setting_changed` clears configuration and navigation caches automatically.
 
 See [Integration Testing](testing.md#testing-with-override_settings) for patterns using `.replace(...)`.
 

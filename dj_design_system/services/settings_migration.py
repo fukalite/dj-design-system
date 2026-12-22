@@ -528,6 +528,8 @@ class _SettingsCodeEmitter:
                 else self._emit_nav_order(directory.nav_order)
             )
             args.append(f"nav_order={nav_expr}")
+        if self.include_defaults or directory.allow_missing:
+            args.append(f"allow_missing={directory.allow_missing!r}")
         return f"{cls}({', '.join(args)})"
 
     def emit_app_settings(self, app: AppSettings) -> str:

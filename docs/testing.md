@@ -159,5 +159,5 @@ def test_gallery_disabled_returns_404(client):
 
 ### Startup-Bound vs Request-Time Settings
 
-- **Request-time dynamic** settings (`name`, `css`, `js`, `css_bundles`, `js_bundles`, `themes`, `default_theme`, `gallery.*`, `canvas.*`, `AppSettings.{label, order, nav_order, themes, css, extra_css, js, extra_js, css_bundles, js_bundles, canvas_html_attrs}`, `DirectorySettings.{label, order, nav_order, promote_to_app}`) take effect immediately under `@override_settings`.
 - **Startup-bound** settings (`AppSettings.{prefix, flatten, short_names}` and `DirectorySettings.{prefix, flatten}`) are baked onto frozen `ComponentInfo` instances during `ComponentRegistry.autodiscover()`. In tests that override these, construct a fresh `ComponentRegistry()` and run discovery inside the `@override_settings` block.
+- **Request-time dynamic** settings (all other fields, including `DirectorySettings.allow_missing`) take effect immediately under `@override_settings`. See [Startup-Bound vs Request-Time Settings](configuration.md#startup-bound-vs-request-time-settings) for details.

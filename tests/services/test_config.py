@@ -78,7 +78,11 @@ class TestFourTierAppResolution:
                 js=("syn/base.js",),
                 canvas_html_attrs={"body": {"class": "syn-body", "data-a": "1"}},
                 directories={
-                    "cards": DirectorySettings(prefix="syn_cards", label="Cards"),
+                    "cards": DirectorySettings(
+                        prefix="syn_cards",
+                        label="Cards",
+                        allow_missing=True,
+                    ),
                 },
             ),
         )
@@ -103,6 +107,7 @@ class TestFourTierAppResolution:
             "body": {"class": "syn-body", "data-a": "1"}
         }
         assert "cards" in resolved.directories
+        assert resolved.directories["cards"].allow_missing is True
 
     def test_project_override_merges_extra_css_tombstones_and_directories(self) -> None:
         app_cfg = SimpleNamespace(
@@ -132,7 +137,7 @@ class TestFourTierAppResolution:
                     },
                     directories={
                         "legacy": None,
-                        "forms": DirectorySettings(prefix="vforms"),
+                        "forms": DirectorySettings(prefix="vforms", allow_missing=True),
                     },
                 ),
             }
@@ -157,8 +162,44 @@ class TestFourTierAppResolution:
         assert "data-x" not in resolved.canvas_html_attrs["body"]
         assert resolved.canvas_html_attrs["body"]["data-y"] == "2"
         assert "cards" in resolved.directories
+        assert resolved.directories["cards"].allow_missing is False
         assert "forms" in resolved.directories
+        assert resolved.directories["forms"].allow_missing is True
         assert "legacy" not in resolved.directories
+
+    def test_project_override_can_flip_directory_allow_missing(self) -> None:
+        app_cfg = SimpleNamespace(
+            label="vendor_ui",
+            design_system=AppSettings(
+                directories={
+                    "planned": DirectorySettings(prefix="planned", allow_missing=False),
+                    "legacy_beta": DirectorySettings(prefix="beta", allow_missing=True),
+                },
+            ),
+        )
+        project = DesignSystemSettings(
+            apps={
+                "vendor_ui": AppSettings(
+                    directories={
+                        "planned": DirectorySettings(
+                            prefix="planned", allow_missing=True
+                        ),
+                        "legacy_beta": DirectorySettings(
+                            prefix="beta", allow_missing=False
+                        ),
+                    }
+                )
+            }
+        )
+        with (
+            override_settings(DJ_DESIGN_SYSTEM=project),
+            mock.patch.object(apps, "get_app_config", return_value=app_cfg),
+        ):
+            config_service.clear_config_cache()
+            resolved = config_service.get_app_settings(app_label="vendor_ui")
+
+        assert resolved.directories["planned"].allow_missing is True
+        assert resolved.directories["legacy_beta"].allow_missing is False
 
     def test_project_none_clears_inherited_mappings(self) -> None:
         app_cfg = SimpleNamespace(
