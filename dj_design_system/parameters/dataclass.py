@@ -328,7 +328,9 @@ class DataclassParam(BaseParam):
     * ``data_attr_prefix`` – optional prefix applied to emitted ``data-*``
       names: a string emits ``data-<prefix>-<attr>``, ``True`` derives the
       prefix from the parameter name, and ``None``/``False`` emits unprefixed
-      ``data-<attr>``.
+      ``data-<attr>``. Set ``data_attr_prefix`` (for example ``True``) when
+      multiple parameters on the same component contribute to ``{attrs}`` so
+      emitted ``data-*`` names stay distinct.
 
     Referenced attributes must be declared dataclass fields or ``@property`` /
     ``@cached_property`` descriptors on ``dataclass_type``.
