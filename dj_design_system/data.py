@@ -20,16 +20,17 @@ BLOCK_CONTENT_PLACEHOLDER = "Sample content"
 class CanvasSpec:
     """Specification for rendering a single component inside a canvas.
 
-    Holds the component name, keyword parameters, positional arguments,
-    optional variant name, and whether ``params``/``positional_args`` have
-    already been resolved from gallery wrappers and factories.
+    Holds the component name, already-resolved keyword parameters and
+    positional arguments, and an optional variant name. Callers must unwrap
+    any ``GalleryParameter`` wrappers and evaluate value factories before
+    constructing a ``CanvasSpec``; ``render_component`` passes ``params`` and
+    ``positional_args`` through without invoking them.
     """
 
     component_name: str
     params: dict[str, Any] = field(default_factory=dict)
     positional_args: tuple[Any, ...] = field(default_factory=tuple)
     variant: str | None = None
-    resolved: bool = False
 
 
 @dataclass(frozen=True)

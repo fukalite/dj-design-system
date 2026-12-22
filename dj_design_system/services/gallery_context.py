@@ -337,7 +337,6 @@ def get_form_and_sandbox_spec(
             positional_args=positional_values,
             variant=variant_name
             or (tag_signature.maximal_spec.variant if live_params else None),
-            resolved=True,
         )
     else:
         form_kwargs = {}

@@ -1310,7 +1310,6 @@ class TestCallableVariantKwargs:
         assert sig.minimal == "{% current_user_card user note=custom_note %}"
         assert sig.minimal_spec.positional_args == (user,)
         assert sig.minimal_spec.params == {"note": "Resolved note"}
-        assert sig.minimal_spec.resolved is True
 
     def test_block_content_callable_returning_none_omits_none_literal(
         self, register_gallery_component
@@ -1424,7 +1423,6 @@ class TestCallableVariantKwargs:
 
         examples = generate_usage_examples(component_class=CallableTokenCard)
         example = examples[0]
-        assert example.spec.resolved is True
         assert example.spec.params["handler"] is token
         assert make_token.call_count == 1
 
@@ -1436,16 +1434,16 @@ class TestCallableVariantKwargs:
         assert token.invocations == 0
         assert make_token.call_count == 1
 
-        unresolved_spec = CanvasSpec(
+        direct_spec = CanvasSpec(
             component_name="callable_token_card",
-            params={"handler": lambda: "FROM_UNRESOLVED_FACTORY"},
-            resolved=False,
+            params={"handler": token},
         )
-        rendered_unresolved = canvas_service.render_component(
-            spec=unresolved_spec,
+        rendered_direct = canvas_service.render_component(
+            spec=direct_spec,
             registry=component_registry,
         )
-        assert "FROM_UNRESOLVED_FACTORY" in rendered_unresolved
+        assert "TOKEN_OK" in rendered_direct
+        assert token.invocations == 0
 
     def test_param_factory_returning_none_callable_is_skipped_without_blocking_mutex_partner(
         self, register_gallery_component

@@ -1,5 +1,7 @@
 """Tests for merge_variant_params helper."""
 
+from unittest.mock import Mock
+
 from dj_design_system.components import BaseComponent
 from dj_design_system.gallery import GalleryConfig, Variant
 from dj_design_system.services.canvas import merge_variant_params
@@ -74,3 +76,26 @@ def test_merge_variant_params_resolve_callables():
         resolve_values=True,
     )
     assert merged == {"title": "Computed Title", "count": 99}
+
+
+def test_merge_variant_params_preserves_resolved_overrides_and_skips_overridden_factories():
+    overridden_factory = Mock(return_value="Should Not Run")
+    override_callable = Mock(return_value="Must Stay Callable")
+
+    config = GalleryConfig(
+        param_defaults={
+            "title": overridden_factory,
+            "count": lambda: 7,
+        }
+    )
+    merged = merge_variant_params(
+        component_class=DummyComponent,
+        config=config,
+        overrides={"title": override_callable},
+        resolve_values=True,
+        resolve_overrides=False,
+    )
+    assert merged["title"] is override_callable
+    assert merged["count"] == 7
+    assert overridden_factory.call_count == 0
+    assert override_callable.call_count == 0

@@ -193,7 +193,6 @@ def resolve_from_get_params(
         params=params,
         positional_args=positional_args,
         variant=variant,
-        resolved=True,
     )
 
 
@@ -454,7 +453,7 @@ def render_component(
             overrides=spec.params,
             positional_args=spec.positional_args,
             resolve_values=True,
-            resolve_overrides=not spec.resolved,
+            resolve_overrides=False,
         )
 
         if canvas_template:

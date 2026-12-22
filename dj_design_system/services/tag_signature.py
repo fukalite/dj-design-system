@@ -568,7 +568,6 @@ def generate_current_tag_signature(
         component_name=canvas_component_name or component_name,
         params=spec_params,
         positional_args=tuple(positional_values),
-        resolved=True,
     )
 
     return TagSignature(
@@ -902,7 +901,6 @@ def _build_example_signature(
             params={**kw_vals, **slot_params},
             positional_args=tuple(pos_vals),
             variant=variant.name,
-            resolved=True,
         )
         return code, code_html, spec
 
@@ -996,7 +994,6 @@ def _build_example_signature(
         component_name=canvas_name,
         params={**kw_vals, **slot_params},
         positional_args=tuple(pos_vals),
-        resolved=True,
     )
     return code, code_html, spec
 
